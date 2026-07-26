@@ -1,8 +1,17 @@
-import { ipcMain, BrowserWindow } from 'electron';
+import { ipcMain, BrowserWindow, app } from 'electron';
+import fs from 'fs';
+import path from 'path';
 import { getOrCreateToastWindow } from '../windows/toastWindow';
-import { togglePopup, hideAllPopups, reloadAllPopups } from '../windows/popupWindows';
+import { togglePopup, hideAllPopups, reloadAllPopups, petDockClick } from '../windows/popupWindows';
 import { reloadPetOverlay, getPetOverlayWindow } from '../windows/petOverlayWindow';
 import type { PopupName } from '../windows/popupWindows';
+
+// Photobooth gallery lives on disk under the app's userData folder.
+function galleryDir(): string {
+  const dir = path.join(app.getPath('userData'), 'gallery');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
 const IPC = {
   SHOW_TOAST: 'toast:show',
@@ -17,7 +26,7 @@ const IPC = {
   SPAWN_STICKER: 'pet:spawn-sticker',
 } as const;
 
-let petSettings = { catSize: 64, overlayMode: 'semi' as 'full' | 'semi' | 'none', bottomOffset: -15 };
+let petSettings = { catSize: 64, bottomOffset: -15 };
 
 export function registerIpcHandlers(): void {
   ipcMain.on(IPC.SHOW_TOAST, (_e, payload) => {
@@ -29,6 +38,37 @@ export function registerIpcHandlers(): void {
   ipcMain.on(IPC.HIDE_TOAST, () => getOrCreateToastWindow().hide());
 
   ipcMain.on(IPC.TOGGLE_WINDOW, (_e, name: PopupName) => togglePopup(name));
+
+  ipcMain.on('pet:dock-click', () => petDockClick());
+
+  ipcMain.on('overlay:reload', () => reloadPetOverlay());
+
+  // --- Photobooth gallery (local disk) ---
+  ipcMain.handle('gallery:save', (_e, dataUrl: string) => {
+    const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    const name = `${Date.now()}.jpg`;
+    fs.writeFileSync(path.join(galleryDir(), name), Buffer.from(base64, 'base64'));
+    return name;
+  });
+
+  ipcMain.handle('gallery:list', () => {
+    const dir = galleryDir();
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.jpg'))
+      .sort()
+      .reverse()
+      .map((name) => ({
+        name,
+        dataUrl: `data:image/jpeg;base64,${fs.readFileSync(path.join(dir, name)).toString('base64')}`,
+      }));
+  });
+
+  ipcMain.handle('gallery:delete', (_e, name: string) => {
+    const file = path.join(galleryDir(), path.basename(name));
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    return true;
+  });
 
   ipcMain.on(IPC.HIDE_ALL_POPUPS, () => hideAllPopups());
 

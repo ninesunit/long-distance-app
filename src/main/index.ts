@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, session } from 'electron';
 import path from 'path';
 import { createDockWindow } from './windows/dockWindow';
 import { createPetOverlayWindow } from './windows/petOverlayWindow';
@@ -7,6 +7,7 @@ import { createTray } from './tray';
 import { registerIpcHandlers } from './ipc/ipcHandlers';
 import { initAutoUpdater } from './updater';
 import { startRendererServer } from './staticServer';
+import { registerHotkeys, unregisterHotkeys } from './hotkeys';
 
 let dockWindow: BrowserWindow | null = null;
 
@@ -39,10 +40,16 @@ app.whenReady().then(async () => {
     }
   }
 
+  // Allow mic/camera for the walkie-talkie + photobooth (our own trusted windows).
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(permission === 'media');
+  });
+
   dockWindow = createDockWindow();
   createPetOverlayWindow();
   createTray(dockWindow);
   registerIpcHandlers();
+  registerHotkeys();
   initAutoUpdater();
 
   // Keep the Lamp alive (hidden) so its audio element always exists — music
@@ -61,5 +68,9 @@ app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
   (app as any).isQuitting = true;
+});
+
+app.on('will-quit', () => {
+  unregisterHotkeys();
 });
 }

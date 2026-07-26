@@ -36,6 +36,7 @@ export const SANDBOX: SandboxDef[] = [
   // 🍱 Consumables — vanish after the cat eats/drinks, affect core stats.
   {
     emoji: '🍣',
+    icon: './sprites/sb_sushi.png',
     label: 'Sushi',
     category: 'consumable',
     action: 'eat',
@@ -47,6 +48,7 @@ export const SANDBOX: SandboxDef[] = [
   },
   {
     emoji: '🧁',
+    icon: './sprites/sb_cupcake.png',
     label: 'Cupcake',
     category: 'consumable',
     action: 'eat',
@@ -59,6 +61,7 @@ export const SANDBOX: SandboxDef[] = [
   },
   {
     emoji: '🥛',
+    icon: './sprites/sb_milk.png',
     label: 'Milk',
     category: 'consumable',
     action: 'drink',
@@ -86,6 +89,7 @@ export const SANDBOX: SandboxDef[] = [
   },
   {
     emoji: '☁️',
+    icon: './sprites/sb_pillow.png',
     label: 'Pillow',
     category: 'cozy',
     action: 'nest',
@@ -96,6 +100,7 @@ export const SANDBOX: SandboxDef[] = [
   },
   {
     emoji: '🌻',
+    icon: './sprites/sb_flower.png',
     label: 'Flower',
     category: 'cozy',
     action: 'sniff',
@@ -108,6 +113,7 @@ export const SANDBOX: SandboxDef[] = [
   // 🧸 Toys — persist and change state as the cat plays.
   {
     emoji: '🧶',
+    icon: './sprites/sb_yarn.png',
     label: 'Yarn',
     category: 'toy',
     action: 'swat',
@@ -122,6 +128,7 @@ export const SANDBOX: SandboxDef[] = [
   // 🌪️ Playful chaos.
   {
     emoji: '🦋',
+    icon: './sprites/sb_butterfly.png',
     label: 'Butterfly',
     category: 'toy',
     action: 'hunt',
@@ -148,6 +155,7 @@ export const SANDBOX: SandboxDef[] = [
   },
   {
     emoji: '🥒',
+    icon: './sprites/sb_cucumber.png',
     label: 'Cucumber',
     category: 'chaos',
     action: 'inspect',
@@ -160,6 +168,7 @@ export const SANDBOX: SandboxDef[] = [
   },
   {
     emoji: '💦',
+    icon: './sprites/sb_splash.png',
     label: 'Splash',
     category: 'chaos',
     action: 'inspect',

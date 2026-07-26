@@ -62,16 +62,3 @@ export function reloadPetOverlay(): void {
 export function getPetOverlayWindow(): BrowserWindow | null {
   return overlayWindow;
 }
-
-export function setOverlayMode(mode: 'full' | 'semi' | 'none'): void {
-  if (!overlayWindow) return;
-  if (mode === 'full') {
-    overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
-    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  } else if (mode === 'semi') {
-    overlayWindow.setAlwaysOnTop(true, 'floating');
-    overlayWindow.setVisibleOnAllWorkspaces(false);
-  } else {
-    overlayWindow.setAlwaysOnTop(false);
-  }
-}

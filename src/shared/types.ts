@@ -100,6 +100,43 @@ export interface NeedsBroadcastPayload {
   actorId: string;
 }
 
+// Laser prank: normalized cursor coords broadcast so the partner's cat chases
+// the dot. High-frequency → Broadcast only, never the DB.
+export interface LaserPayload {
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  active: boolean;
+  actorId: string;
+}
+
+// Wardrobe: which accessory the cat is wearing. Low-frequency (a click), synced
+// live via Broadcast and persisted once to the pets row.
+export interface WardrobePayload {
+  accessory: string | null; // accessory id, or null = bare
+  actorId: string;
+}
+
+// A photobooth polaroid floating on the desktop. The image is a small
+// compressed data URL sent once on creation (well under the broadcast size
+// limit); subsequent drags send position only. Never touches the DB.
+export interface PolaroidPayload {
+  id: string;
+  dataUrl?: string; // present only on creation
+  x: number; // normalized 0..1
+  y: number;
+  remove?: boolean;
+  actorId: string;
+}
+
+// WebRTC signaling relayed over the couple channel (Supabase is ONLY the
+// signaling path — the actual audio/video is peer-to-peer, never through the DB).
+export interface RtcSignalPayload {
+  kind: 'offer' | 'answer' | 'ice' | 'bye';
+  data: unknown; // SDP or ICE candidate
+  purpose: 'walkie' | 'photobooth';
+  fromId: string;
+}
+
 // "Treat Catch" mini-game. In both Solo and Versus each player runs their own
 // board locally, so the only thing that crosses the wire is match control +
 // live scores. Discriminated on `kind`.

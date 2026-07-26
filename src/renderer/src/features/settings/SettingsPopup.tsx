@@ -14,7 +14,6 @@ export default function SettingsPopup() {
   const [incomingStatus, setIncomingStatus] = useState<StatusBroadcastPayload | null>(null);
   const [catSize, setCatSize] = useState(64);
   const [bottomOffset, setBottomOffset] = useState(0);
-  const [overlayMode, setOverlayModeState] = useState<'full' | 'semi' | 'none'>('semi');
   const [reconnecting, setReconnecting] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState('');
@@ -47,7 +46,6 @@ export default function SettingsPopup() {
     window.api.getPetSettings().then((s: any) => {
       setCatSize(s.catSize);
       setBottomOffset(s.bottomOffset ?? 0);
-      setOverlayModeState(s.overlayMode ?? 'semi');
     });
   }, []);
 
@@ -74,6 +72,7 @@ export default function SettingsPopup() {
     };
   }, []);
 
+
   useEffect(() => {
     if (!profile?.partner_id) return;
     supabase
@@ -95,17 +94,12 @@ export default function SettingsPopup() {
 
   const handleSizeChange = (value: number) => {
     setCatSize(value);
-    window.api.setPetSettings({ catSize: value, overlayMode, bottomOffset });
+    window.api.setPetSettings({ catSize: value, bottomOffset });
   };
 
   const handleBottomOffsetChange = (value: number) => {
     setBottomOffset(value);
-    window.api.setPetSettings({ catSize, overlayMode, bottomOffset: value });
-  };
-
-  const handleOverlayModeChange = (mode: 'full' | 'semi' | 'none') => {
-    setOverlayModeState(mode);
-    window.api.setPetSettings({ catSize, overlayMode: mode, bottomOffset });
+    window.api.setPetSettings({ catSize, bottomOffset: value });
   };
 
   const handleReconnect = () => {
@@ -239,32 +233,17 @@ export default function SettingsPopup() {
             />
           </div>
 
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-ink-soft">Pet overlay priority</label>
-            <div className="flex gap-1">
-              <button
-                type="button"
-                onClick={() => handleOverlayModeChange('full')}
-                className={`pixel-btn flex-1 text-[9px] py-1.5 ${overlayMode === 'full' ? 'pixel-btn--primary' : ''}`}
-              >
-                All apps
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOverlayModeChange('semi')}
-                className={`pixel-btn flex-1 text-[9px] py-1.5 ${overlayMode === 'semi' ? 'pixel-btn--primary' : ''}`}
-              >
-                Windowed
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOverlayModeChange('none')}
-                className={`pixel-btn flex-1 text-[9px] py-1.5 ${overlayMode === 'none' ? 'pixel-btn--primary' : ''}`}
-              >
-                None
-              </button>
-            </div>
-          </div>
+          <label className="flex items-center justify-between gap-2 text-[10px] text-ink-soft border-t border-ink/20 pt-2">
+            <span>✨ Canvas engine</span>
+            <input
+              type="checkbox"
+              defaultChecked={localStorage.getItem('engine') !== 'dom'}
+              onChange={(e) => {
+                localStorage.setItem('engine', e.target.checked ? 'canvas' : 'dom');
+                window.api.reloadOverlay();
+              }}
+            />
+          </label>
 
           <div className="flex flex-col gap-1.5 mt-auto pt-1">
             <button onClick={handleUnpair} className="pixel-btn text-[10px] py-1.5">

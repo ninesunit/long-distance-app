@@ -5,7 +5,7 @@ import { rendererUrl } from '../staticServer';
 
 const isDev = !app.isPackaged;
 
-export type PopupName = 'pet' | 'note' | 'lamp' | 'settings' | 'game';
+export type PopupName = 'pet' | 'note' | 'lamp' | 'settings' | 'game' | 'photobooth' | 'walkie';
 
 const POPUP_SIZE: Record<PopupName, { width: number; height: number }> = {
   pet: { width: 260, height: 372 },
@@ -13,6 +13,8 @@ const POPUP_SIZE: Record<PopupName, { width: number; height: number }> = {
   lamp: { width: 260, height: 350 },
   settings: { width: 260, height: 340 },
   game: { width: 300, height: 400 },
+  photobooth: { width: 340, height: 420 },
+  walkie: { width: 250, height: 210 },
 };
 
 const popups = new Map<PopupName, BrowserWindow>();
@@ -99,6 +101,17 @@ export function togglePopup(name: PopupName): void {
 export function hideAllPopups(): void {
   popups.forEach((win) => win.hide());
   activePopup = null;
+}
+
+// Pet dock icon behaviour: when the pet popup is already open, ask it to step
+// back (close a sub-tab / hide from main) rather than plain-toggling the window.
+export function petDockClick(): void {
+  const win = popups.get('pet');
+  if (win && !win.isDestroyed() && win.isVisible()) {
+    win.webContents.send('pet:back');
+  } else {
+    togglePopup('pet');
+  }
 }
 
 // Create a popup window hidden and keep it alive, without showing it. Used so

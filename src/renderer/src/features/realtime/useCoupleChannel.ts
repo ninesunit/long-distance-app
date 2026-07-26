@@ -11,6 +11,10 @@ import type {
   PetPositionPayload,
   NeedsBroadcastPayload,
   PetReactionPayload,
+  LaserPayload,
+  WardrobePayload,
+  RtcSignalPayload,
+  PolaroidPayload,
   GameSignal,
 } from '../../../../shared/types';
 
@@ -29,6 +33,10 @@ interface Handlers {
   onPetPosition?: (payload: PetPositionPayload) => void;
   onNeedsUpdate?: (payload: NeedsBroadcastPayload) => void;
   onPetReaction?: (payload: PetReactionPayload) => void;
+  onLaser?: (payload: LaserPayload) => void;
+  onWardrobe?: (payload: WardrobePayload) => void;
+  onRtcSignal?: (payload: RtcSignalPayload) => void;
+  onPolaroid?: (payload: PolaroidPayload) => void;
   onGameSignal?: (payload: GameSignal) => void;
   onPartnerOnline?: () => void;
   onPinsChanged?: () => void;
@@ -118,6 +126,18 @@ export function useCoupleChannel(
       .on('broadcast', { event: 'pet_reaction' }, ({ payload }) => {
         handlersRef.current.onPetReaction?.(payload as PetReactionPayload);
       })
+      .on('broadcast', { event: 'laser' }, ({ payload }) => {
+        handlersRef.current.onLaser?.(payload as LaserPayload);
+      })
+      .on('broadcast', { event: 'wardrobe' }, ({ payload }) => {
+        handlersRef.current.onWardrobe?.(payload as WardrobePayload);
+      })
+      .on('broadcast', { event: 'rtc_signal' }, ({ payload }) => {
+        handlersRef.current.onRtcSignal?.(payload as RtcSignalPayload);
+      })
+      .on('broadcast', { event: 'polaroid' }, ({ payload }) => {
+        handlersRef.current.onPolaroid?.(payload as PolaroidPayload);
+      })
       .on('broadcast', { event: 'game_signal' }, ({ payload }) => {
         handlersRef.current.onGameSignal?.(payload as GameSignal);
       })
@@ -181,6 +201,22 @@ export function useCoupleChannel(
     channelRef.current?.send({ type: 'broadcast', event: 'pet_reaction', payload });
   }, []);
 
+  const sendLaser = useCallback((payload: LaserPayload) => {
+    channelRef.current?.send({ type: 'broadcast', event: 'laser', payload });
+  }, []);
+
+  const sendWardrobe = useCallback((payload: WardrobePayload) => {
+    channelRef.current?.send({ type: 'broadcast', event: 'wardrobe', payload });
+  }, []);
+
+  const sendRtcSignal = useCallback((payload: RtcSignalPayload) => {
+    channelRef.current?.send({ type: 'broadcast', event: 'rtc_signal', payload });
+  }, []);
+
+  const sendPolaroid = useCallback((payload: PolaroidPayload) => {
+    channelRef.current?.send({ type: 'broadcast', event: 'polaroid', payload });
+  }, []);
+
   const sendGameSignal = useCallback((payload: GameSignal) => {
     channelRef.current?.send({ type: 'broadcast', event: 'game_signal', payload });
   }, []);
@@ -205,6 +241,10 @@ export function useCoupleChannel(
     sendPetPosition,
     sendNeedsUpdate,
     sendPetReaction,
+    sendLaser,
+    sendWardrobe,
+    sendRtcSignal,
+    sendPolaroid,
     sendGameSignal,
     sendPinsChanged,
     sendMusicLibraryChanged,

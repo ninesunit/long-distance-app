@@ -26,6 +26,8 @@ export default defineConfig({
         lamp: path.resolve(__dirname, 'src/renderer/lamp.html'),
         settings: path.resolve(__dirname, 'src/renderer/settings.html'),
         game: path.resolve(__dirname, 'src/renderer/game.html'),
+        photobooth: path.resolve(__dirname, 'src/renderer/photobooth.html'),
+        walkie: path.resolve(__dirname, 'src/renderer/walkie.html'),
         toast: path.resolve(__dirname, 'src/renderer/toast.html'),
       },
     },

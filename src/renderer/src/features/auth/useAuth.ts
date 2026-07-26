@@ -24,11 +24,27 @@ export function useAuth() {
   useEffect(() => {
     let mounted = true;
 
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      if (!mounted) return;
-      const profile = session ? await fetchProfile(session.user.id) : null;
-      setState({ session, profile, loading: false });
-    });
+    // Watchdog: never leave the app wedged on the "Loading…" screen if the
+    // network stalls during the initial session/profile fetch. onAuthStateChange
+    // still delivers the real session once it arrives.
+    const watchdog = setTimeout(() => {
+      if (mounted) setState((s) => (s.loading ? { ...s, loading: false } : s));
+    }, 6000);
+
+    (async () => {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (!mounted) return;
+        const profile = session ? await fetchProfile(session.user.id) : null;
+        if (!mounted) return;
+        setState({ session, profile, loading: false });
+      } catch (e) {
+        console.error('Initial auth load failed:', e);
+        if (mounted) setState((s) => ({ ...s, loading: false }));
+      }
+    })();
 
     const { data: listener } = supabase.auth.onAuthStateChange(async (_event, session) => {
       if (!mounted) return;
@@ -42,6 +58,7 @@ export function useAuth() {
 
     return () => {
       mounted = false;
+      clearTimeout(watchdog);
       listener.subscription.unsubscribe();
     };
   }, [fetchProfile]);

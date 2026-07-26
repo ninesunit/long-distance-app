@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../auth/useAuth';
 import { useCoupleChannel } from '../realtime/useCoupleChannel';
-import { fetchPetData, setPetName, setPetGender, type PetGender } from '../../lib/petStore';
+import { fetchPetData, setPetName, setPetGender, setPetAccessory, type PetGender } from '../../lib/petStore';
+import { ACCESSORIES } from '../../lib/wardrobe';
 import {
   fetchNeeds,
   applyInteraction,
@@ -38,6 +39,8 @@ export default function PetPopup() {
   const [lastEvent, setLastEvent] = useState<string | null>(null);
   const [needs, setNeeds] = useState<PetNeeds | null>(null);
   const [showStickers, setShowStickers] = useState(false);
+  const [showWardrobe, setShowWardrobe] = useState(false);
+  const [accessory, setAccessoryState] = useState<string | null>(null);
   const [activeStickers, setActiveStickers] = useState<Set<string>>(new Set()); // emojis currently on the desktop
   const [, setTick] = useState(0);
   const [lampGlow, setLampGlow] = useState(0);
@@ -50,7 +53,7 @@ export default function PetPopup() {
     fetchPins(profile.id, profile.partner_id).then((pins) => setActiveStickers(new Set(pins.map((p) => p.emoji))));
   };
 
-  const { sendPetInteraction, sendNeedsUpdate, sendPinsChanged } = useCoupleChannel(profile?.id, profile?.partner_id ?? undefined, {
+  const { sendPetInteraction, sendNeedsUpdate, sendPinsChanged, sendWardrobe } = useCoupleChannel(profile?.id, profile?.partner_id ?? undefined, {
     onPetInteraction: (payload: PetBroadcastPayload) => {
       const verb = payload.interactionType === 'feed' ? 'fed' : 'petted';
       setLastEvent(`${payload.actorName} ${verb} ${petNameRef.current}`);
@@ -73,6 +76,7 @@ export default function PetPopup() {
       setLampGlow(Math.max(0, ...Object.values(lampIntensitiesRef.current)));
     },
     onPinsChanged: () => loadPins(),
+    onWardrobe: (payload) => setAccessoryState(payload.accessory),
   });
 
   const loadNeeds = () => {
@@ -85,15 +89,29 @@ export default function PetPopup() {
     fetchPetData(profile.id, profile.partner_id).then((data) => {
       setPetNameState(data.pet_name);
       setPetGenderState(data.pet_gender);
+      setAccessoryState(data.accessory);
     });
     loadNeeds();
     loadPins();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile]);
 
-  // Refresh when the popup is (re)shown, and tick so the bars visibly decay.
+  // Pet dock icon acts as "back": close an open sub-tab, or hide from main.
+  useEffect(() => {
+    const unsub = window.api.onPetBack(() => {
+      if (showStickers) setShowStickers(false);
+      else if (showWardrobe) setShowWardrobe(false);
+      else window.api.toggleWindow('pet');
+    });
+    return unsub;
+  }, [showStickers, showWardrobe]);
+
+  // Refresh when the popup is (re)shown (always land on the main tab), and tick
+  // so the bars visibly decay.
   useEffect(() => {
     const unsub = window.api.onPopupShown(() => {
+      setShowStickers(false);
+      setShowWardrobe(false);
       loadNeeds();
       loadPins();
     });
@@ -167,6 +185,15 @@ export default function PetPopup() {
     }
   };
 
+  // Equip/unequip an accessory: live-broadcast + persist once.
+  const handleEquip = async (id: string) => {
+    if (!profile.partner_id) return;
+    const next = accessory === id ? null : id;
+    setAccessoryState(next);
+    sendWardrobe({ accessory: next, actorId: profile.id });
+    await setPetAccessory(profile.id, profile.partner_id, next);
+  };
+
   const handleClearStickers = async () => {
     if (!profile.partner_id) return;
     playSweep();
@@ -179,7 +206,7 @@ export default function PetPopup() {
   return (
     <div className="w-full h-full relative p-3 font-sans">
       <div className="drag-region absolute top-0 left-0 w-full h-5" />
-      <div className="pixel-window relative w-full h-full flex flex-col items-center justify-center gap-2 p-4 no-drag">
+      <div className="pixel-window relative w-full h-full flex flex-col items-center justify-start gap-2 p-4 overflow-y-auto no-drag">
         <LampGlowLayer intensity={lampGlow} />
         <div className="relative">
           <img src="./sprites/pixel_cat.gif" className="w-14 h-14 pixel-art" alt="cat" />
@@ -260,7 +287,7 @@ export default function PetPopup() {
           </button>
         </div>
 
-        <p className="text-[11px] text-ink-soft h-4 text-center px-2 truncate w-full">
+        <p className="text-[11px] text-ink-soft text-center px-2 leading-snug w-full flex-shrink-0">
           {isHungry ? `${petName} is hungry!` : lastEvent ?? `${petName} is roaming your desktop!`}
         </p>
 
@@ -277,13 +304,22 @@ export default function PetPopup() {
           </button>
         </div>
 
-        <button
-          onClick={() => window.api.toggleWindow('game')}
-          className="pixel-btn text-[9px] px-3 py-1"
-          title="Play a quick co-op game together"
-        >
-          🎮 Play together
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setShowWardrobe(true)}
+            className="pixel-btn text-[9px] px-3 py-1"
+            title="Dress up your cat"
+          >
+            👗 Wardrobe
+          </button>
+          <button
+            onClick={() => window.api.toggleWindow('game')}
+            className="pixel-btn text-[9px] px-3 py-1"
+            title="Play a quick co-op game together"
+          >
+            🎮 Play
+          </button>
+        </div>
 
         {showStickers && (
           <StickerTray
@@ -294,6 +330,53 @@ export default function PetPopup() {
             onClose={() => setShowStickers(false)}
           />
         )}
+        {showWardrobe && (
+          <WardrobeTray equipped={accessory} onEquip={handleEquip} onClose={() => setShowWardrobe(false)} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// 👗 Wardrobe tray — equip/unequip accessories that layer over the cat, synced live.
+function WardrobeTray({
+  equipped,
+  onEquip,
+  onClose,
+}: {
+  equipped: string | null;
+  onEquip: (id: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="absolute inset-0 z-20 bg-paper/95 flex flex-col p-2.5 no-drag">
+      <div className="flex items-center justify-between mb-1">
+        <p className="font-pixel text-[9px] text-ink">👗 Wardrobe</p>
+        <button onClick={onClose} className="font-pixel text-[10px] text-ink-soft hover:text-ink" title="Close">
+          ✕
+        </button>
+      </div>
+      <p className="text-[8px] text-ink-soft mb-1.5 leading-snug">Click to dress up — your partner sees it instantly.</p>
+      <div className="flex-1 overflow-y-auto grid grid-cols-4 gap-1.5 pr-1 content-start">
+        {ACCESSORIES.map((a) => {
+          const on = equipped === a.id;
+          return (
+            <button
+              key={a.id}
+              onClick={() => onEquip(a.id)}
+              title={a.label}
+              className={`h-10 border-2 flex flex-col items-center justify-center gap-0.5 shadow-pixel-btn-sm hover:-translate-y-0.5 active:translate-y-0.5 active:shadow-none transition-all ${
+                on ? 'border-campfire bg-blush' : 'border-ink bg-cozy'
+              }`}
+            >
+              {a.icon ? (
+                <img src={a.icon} className="h-6 w-auto max-w-[85%] pixel-art" alt={a.label} draggable={false} />
+              ) : (
+                <span className="text-base leading-none">{a.emoji}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

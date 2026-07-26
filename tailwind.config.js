@@ -44,6 +44,7 @@ module.exports = {
         'music-float': 'musicFloat 1.6s ease-in-out infinite',
         'cat-flip': 'catFlip 0.5s linear infinite',
         'cat-jump': 'catJump 1.5s ease-in-out infinite',
+        'dock-idle': 'dockIdle 2.4s ease-in-out infinite',
         'cat-eat': 'catEat 0.4s ease-in-out infinite',
         'cat-swat': 'catSwat 0.5s ease-in-out infinite',
         'cat-sneeze': 'catSneeze 0.9s ease-in-out',
@@ -74,6 +75,12 @@ module.exports = {
         marquee: {
           '0%': { transform: 'translateX(0)' },
           '100%': { transform: 'translateX(-100%)' },
+        },
+        // Subtle idle wiggle so the static dock icons feel as alive as the gifs
+        dockIdle: {
+          '0%, 100%': { transform: 'translateY(0) rotate(0deg)' },
+          '25%': { transform: 'translateY(-2px) rotate(-6deg)' },
+          '75%': { transform: 'translateY(-1px) rotate(6deg)' },
         },
         // Gentle hop while walking
         catStep: {

@@ -29,7 +29,6 @@ interface ToastPayload {
 
 interface PetSettings {
   catSize: number;
-  overlayMode: 'full' | 'semi' | 'none';
   bottomOffset: number;
 }
 
@@ -43,7 +42,17 @@ const api = {
       ipcRenderer.removeListener(IPC.RELAY_TO_TOAST, listener);
     };
   },
-  toggleWindow: (name: 'pet' | 'note' | 'lamp' | 'settings' | 'game') => ipcRenderer.send(IPC.TOGGLE_WINDOW, name),
+  toggleWindow: (name: 'pet' | 'note' | 'lamp' | 'settings' | 'game' | 'photobooth' | 'walkie') =>
+    ipcRenderer.send(IPC.TOGGLE_WINDOW, name),
+  // Pet dock icon: if the popup is open on a sub-tab, go back to main; else toggle.
+  petDockClick: () => ipcRenderer.send('pet:dock-click'),
+  onPetBack: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('pet:back', listener);
+    return () => {
+      ipcRenderer.removeListener('pet:back', listener);
+    };
+  },
   resizeDock: (width: number, height: number) => ipcRenderer.send('window:resize-dock', width, height),
   hideAllPopups: () => ipcRenderer.send(IPC.HIDE_ALL_POPUPS),
   notifyAuthChanged: () => ipcRenderer.send(IPC.AUTH_CHANGED),
@@ -93,6 +102,22 @@ const api = {
     for (const [ch, fn] of Object.entries(handlers)) ipcRenderer.on(ch, fn);
     return () => {
       for (const [ch, fn] of Object.entries(handlers)) ipcRenderer.removeListener(ch, fn);
+    };
+  },
+
+  reloadOverlay: () => ipcRenderer.send('overlay:reload'),
+
+  // --- Photobooth gallery ---
+  savePhoto: (dataUrl: string): Promise<string> => ipcRenderer.invoke('gallery:save', dataUrl),
+  listPhotos: (): Promise<{ name: string; dataUrl: string }[]> => ipcRenderer.invoke('gallery:list'),
+  deletePhoto: (name: string): Promise<boolean> => ipcRenderer.invoke('gallery:delete', name),
+
+  // --- Global hotkey (laser prank) ---
+  onLaserToggle: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('laser:toggle', listener);
+    return () => {
+      ipcRenderer.removeListener('laser:toggle', listener);
     };
   },
 

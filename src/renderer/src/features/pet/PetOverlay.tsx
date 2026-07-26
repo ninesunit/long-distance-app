@@ -44,7 +44,11 @@ import type {
   NeedsBroadcastPayload,
   MusicBroadcastPayload,
   PetReactionPayload,
+  LaserPayload,
+  WardrobePayload,
+  PolaroidPayload,
 } from '../../../../shared/types';
+import { accessoryById } from '../../lib/wardrobe';
 
 const CLICK_MOVE_THRESHOLD = 5;
 const BOUNCE_DAMPING = 0.4;
@@ -63,6 +67,8 @@ const MAX_FLING_V = 26;
 const SANDBOX_GRAVITY = 0.9; // px/frame² for a dropped sticker
 const SANDBOX_BOUNCE = 0.34; // bounce damping when a sticker hits the ground
 const STICKER_SIZE = 30; // rendered sticker size in px
+const POLAROID_W = 120;
+const POLAROID_H = 150;
 
 // SFX for the moment the cat starts reacting to a sticker.
 function playActionSfx(action: CatAction): void {
@@ -99,6 +105,23 @@ function playTrapSfx(emoji: string): void {
     playBoing();
     playMeow();
   } else playPop(); // box
+}
+
+// A sandbox item's pixel-art sprite (falls back to the emoji if none).
+function SandboxSprite({ emoji, size }: { emoji: string; size: number }) {
+  const def = sandboxDef(emoji);
+  if (def?.icon) {
+    return (
+      <img
+        src={def.icon}
+        className="pixel-art select-none"
+        style={{ width: size, height: 'auto', display: 'block' }}
+        draggable={false}
+        alt=""
+      />
+    );
+  }
+  return <span style={{ fontSize: size * 0.9, lineHeight: 1 }}>{emoji}</span>;
 }
 
 // Verb shown in the little status bubble for each cat reaction.
@@ -190,6 +213,26 @@ export default function PetOverlay() {
   const anchorXRef = useRef<number | null>(null); // campfire the cat idles near
   const interactRef = useRef<((pin: Pin) => void) | null>(null); // breaks the roam⇄interact cycle
   const facingLeftRef = useRef(false);
+
+  // 🔴 Laser prank: the dot to render (from our own cursor while transmitting, or
+  // from the partner) + a ref the roam loop reads to make the cat chase it.
+  const [laserActive, setLaserActive] = useState(false); // are WE transmitting
+  const [laserPoint, setLaserPoint] = useState<{ x: number; y: number } | null>(null);
+  const laserPointRef = useRef<{ x: number; y: number } | null>(null);
+  laserPointRef.current = laserPoint;
+
+  // 👗 Wardrobe: the accessory the cat currently wears (synced live).
+  const [accessory, setAccessory] = useState<string | null>(null);
+
+  // 📸 Photobooth polaroids floating on the desktop (session-only, synced).
+  const [polaroids, setPolaroids] = useState<{ id: string; dataUrl: string; x: number; y: number }[]>([]);
+  const polaroidsRef = useRef<typeof polaroids>([]);
+  polaroidsRef.current = polaroids;
+  const [draggingPolaroidId, setDraggingPolaroidId] = useState<string | null>(null);
+  const draggingPolaroidRef = useRef(false);
+  draggingPolaroidRef.current = draggingPolaroidId !== null;
+  const polaroidDragOffset = useRef({ x: 0, y: 0 });
+  const lastPolaroidBroadcast = useRef(0);
 
   // Dragging a resting sticker around the desktop.
   const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
@@ -319,7 +362,16 @@ export default function PetOverlay() {
     resetIdleTimer();
   }, [resetIdleTimer]);
 
-  const { sendPetInteraction, sendPetPosition, sendNeedsUpdate, sendPinsChanged, sendPetReaction, partnerPresent } = useCoupleChannel(
+  const {
+    sendPetInteraction,
+    sendPetPosition,
+    sendNeedsUpdate,
+    sendPinsChanged,
+    sendPetReaction,
+    sendLaser,
+    sendPolaroid,
+    partnerPresent,
+  } = useCoupleChannel(
     profile?.id,
     profile?.partner_id ?? undefined,
     {
@@ -401,6 +453,25 @@ export default function PetOverlay() {
       onMusicUpdate: (payload: MusicBroadcastPayload) => {
         setListening(payload.isPlaying && !!payload.songId);
       },
+      onLaser: (payload: LaserPayload) => {
+        if (payload.actorId === profile?.id) return; // ignore our own echo
+        if (payload.active) {
+          setLaserPoint({ x: payload.x, y: payload.y });
+          resetIdleTimer(); // wake the cat to chase
+        } else {
+          setLaserPoint(null);
+        }
+      },
+      onWardrobe: (payload: WardrobePayload) => setAccessory(payload.accessory),
+      onPolaroid: (p: PolaroidPayload) => {
+        if (p.remove) {
+          setPolaroids((prev) => prev.filter((q) => q.id !== p.id));
+        } else if (p.dataUrl) {
+          setPolaroids((prev) => [...prev.filter((q) => q.id !== p.id), { id: p.id, dataUrl: p.dataUrl!, x: p.x, y: p.y }]);
+        } else {
+          setPolaroids((prev) => prev.map((q) => (q.id === p.id ? { ...q, x: p.x, y: p.y } : q)));
+        }
+      },
       // Replay the partner-driven cat's reaction so BOTH screens show the same
       // sprite change + hear the same SFX (not just the authority client).
       onPetReaction: (payload: PetReactionPayload) => {
@@ -452,7 +523,10 @@ export default function PetOverlay() {
 
   useEffect(() => {
     if (!profile?.partner_id) return;
-    fetchPetData(profile.id, profile.partner_id).then((data) => setPetNameState(data.pet_name));
+    fetchPetData(profile.id, profile.partner_id).then((data) => {
+      setPetNameState(data.pet_name);
+      setAccessory(data.accessory);
+    });
     fetchNeeds(profile.id, profile.partner_id).then(setNeeds);
     fetchPins(profile.id, profile.partner_id).then(setPins);
     supabase
@@ -792,7 +866,23 @@ export default function PetOverlay() {
   }, []);
 
   const roam = useCallback(() => {
-    if (draggingRef.current || remoteControlledRef.current || falling || asleep || busyRef.current || !isDriver) {
+    if (draggingRef.current || remoteControlledRef.current || falling || !isDriver) {
+      timerRef.current = window.setTimeout(roam, 1000);
+      return;
+    }
+    // 🔴 Laser overrides everything — the cat frantically dashes after the dot.
+    if (laserPointRef.current) {
+      const maxLX = window.innerWidth - catSize;
+      const lx = Math.max(0, Math.min(maxLX, laserPointRef.current.x * window.innerWidth - catSize / 2));
+      const facing = lx < xRef.current;
+      setFacingLeft(facing);
+      setX(lx);
+      if (profile) sendPetPosition({ x: lx, y: groundY, facingLeft: facing, state: 'run', actorId: profile.id });
+      markMoving(RUN_DURATION_MS, 'run');
+      timerRef.current = window.setTimeout(roam, 250);
+      return;
+    }
+    if (asleep || busyRef.current) {
       timerRef.current = window.setTimeout(roam, 1000);
       return;
     }
@@ -858,6 +948,16 @@ export default function PetOverlay() {
     };
   }, [roam]);
 
+  // The roam loop pauses for seconds between outings; kick it the instant a laser
+  // appears so the cat starts chasing immediately instead of "noticing" late.
+  const laserOn = laserPoint !== null;
+  useEffect(() => {
+    if (laserOn && isDriver) {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(roam, 0);
+    }
+  }, [laserOn, isDriver, roam]);
+
   // Track mouse position passively (cheap, no window API calls here)
   useEffect(() => {
     const handleMove = (e: MouseEvent) => {
@@ -866,6 +966,44 @@ export default function PetOverlay() {
     window.addEventListener('mousemove', handleMove);
     return () => window.removeEventListener('mousemove', handleMove);
   }, []);
+
+  // 🔴 Laser: the global hotkey (Ctrl/Cmd+Shift+L) toggles transmitting.
+  useEffect(() => {
+    const unsub = window.api.onLaserToggle(() => {
+      setLaserActive((a) => {
+        const next = !a;
+        resetIdleTimer();
+        if (!next && profile) {
+          sendLaser({ x: 0, y: 0, active: false, actorId: profile.id }); // tell partner to clear
+          setLaserPoint(null);
+        }
+        return next;
+      });
+    });
+    return unsub;
+  }, [profile, sendLaser, resetIdleTimer]);
+
+  // While transmitting, stream our cursor (normalized) at ~20 Hz — Broadcast only.
+  useEffect(() => {
+    if (!laserActive) return;
+    let raf = 0;
+    let last = 0;
+    const tick = (t: number) => {
+      if (t - last > 50) {
+        last = t;
+        const { x: mx, y: my } = mousePosRef.current;
+        if (mx >= 0) {
+          const nx = mx / window.innerWidth;
+          const ny = my / window.innerHeight;
+          setLaserPoint({ x: nx, y: ny });
+          if (profile) sendLaser({ x: nx, y: ny, active: true, actorId: profile.id });
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [laserActive, profile, sendLaser]);
 
   // Age stickers: re-render so ephemeral ones fade, and drop any that have
   // fully expired so the wall stays tidy on both screens.
@@ -888,7 +1026,7 @@ export default function PetOverlay() {
   // other apps (e.g. YouTube/Discord freezing during interaction).
   useEffect(() => {
     const interval = setInterval(() => {
-      if (draggingRef.current || remoteControlledRef.current || draggingPinRef.current) return;
+      if (draggingRef.current || remoteControlledRef.current || draggingPinRef.current || draggingPolaroidRef.current) return;
       if (!catRef.current) return;
       const rect = catRef.current.getBoundingClientRect();
       const { x: mx, y: my } = mousePosRef.current;
@@ -902,6 +1040,14 @@ export default function PetOverlay() {
           return mx >= cx - r && mx <= cx + r && my >= cy - r && my <= cy + r;
         });
       }
+      // …and over a polaroid, so photos can be dragged too.
+      if (!over && mx >= 0) {
+        over = polaroidsRef.current.some((p) => {
+          const cx = p.x * window.innerWidth;
+          const cy = p.y * window.innerHeight;
+          return Math.abs(mx - cx) <= POLAROID_W / 2 && Math.abs(my - cy) <= POLAROID_H / 2;
+        });
+      }
       if (over !== interactiveRef.current) {
         interactiveRef.current = over;
         window.api.setPetInteractive(over);
@@ -909,6 +1055,50 @@ export default function PetOverlay() {
     }, 400);
     return () => clearInterval(interval);
   }, []);
+
+  const handlePolaroidMouseDown = useCallback((e: React.MouseEvent, p: { id: string; x: number; y: number }) => {
+    e.stopPropagation();
+    e.preventDefault();
+    polaroidDragOffset.current = { x: e.clientX - p.x * window.innerWidth, y: e.clientY - p.y * window.innerHeight };
+    setDraggingPolaroidId(p.id);
+  }, []);
+
+  useEffect(() => {
+    if (!draggingPolaroidId) return;
+    interactiveRef.current = true;
+    window.api.setPetInteractive(true);
+    const move = (e: MouseEvent) => {
+      const nx = Math.max(0.02, Math.min(0.98, (e.clientX - polaroidDragOffset.current.x) / window.innerWidth));
+      const ny = Math.max(0.02, Math.min(0.98, (e.clientY - polaroidDragOffset.current.y) / window.innerHeight));
+      setPolaroids((prev) => prev.map((q) => (q.id === draggingPolaroidId ? { ...q, x: nx, y: ny } : q)));
+      const now = Date.now();
+      if (profile && now - lastPolaroidBroadcast.current > DRAG_BROADCAST_INTERVAL_MS) {
+        lastPolaroidBroadcast.current = now;
+        sendPolaroid({ id: draggingPolaroidId, x: nx, y: ny, actorId: profile.id });
+      }
+    };
+    const up = () => {
+      const p = polaroidsRef.current.find((q) => q.id === draggingPolaroidId);
+      setDraggingPolaroidId(null);
+      interactiveRef.current = false;
+      window.api.setPetInteractive(false);
+      if (p && profile) sendPolaroid({ id: p.id, x: p.x, y: p.y, actorId: profile.id });
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+    return () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+    };
+  }, [draggingPolaroidId, profile, sendPolaroid]);
+
+  const removePolaroid = useCallback(
+    (id: string) => {
+      setPolaroids((prev) => prev.filter((q) => q.id !== id));
+      if (profile) sendPolaroid({ id, x: 0, y: 0, remove: true, actorId: profile.id });
+    },
+    [profile, sendPolaroid]
+  );
 
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
@@ -1170,7 +1360,14 @@ export default function PetOverlay() {
 
   const isRoamingTransition = !dragging && !falling && !remoteControlled && !asleep;
   const isPositionedAbsolute = dragging || falling || remoteControlled;
-  const moveDurationMs = moveMode === 'run' ? RUN_DURATION_MS : moveMode === 'jump' ? JUMP_DURATION_MS : WALK_DURATION_MS;
+  // Snappy follow while chasing the laser, otherwise the normal gait duration.
+  const moveDurationMs = laserPoint
+    ? 300
+    : moveMode === 'run'
+    ? RUN_DURATION_MS
+    : moveMode === 'jump'
+    ? JUMP_DURATION_MS
+    : WALK_DURATION_MS;
 
   // `trap` = locked in a chaos pose (box/wet/startled). `action` = mid-reaction.
   const motion = trapSprite
@@ -1253,8 +1450,61 @@ export default function PetOverlay() {
   const finalAnim =
     listening && !asleep && !dragging && !falling && catAnim === '' ? 'animate-cat-step' : catAnim;
 
+  const accessoryDef = accessoryById(accessory);
+
   return (
     <div className="w-full h-full relative overflow-hidden">
+      {/* 🔴 Laser dot — driven by whoever is transmitting. */}
+      {laserPoint && (
+        <div
+          className="absolute pointer-events-none z-50"
+          style={{ left: laserPoint.x * window.innerWidth, top: laserPoint.y * window.innerHeight, transform: 'translate(-50%, -50%)' }}
+        >
+          <div
+            style={{
+              width: 14,
+              height: 14,
+              borderRadius: '50%',
+              background: 'radial-gradient(circle at 40% 40%, #ff6b6b, #ff0000 60%, #7a0000)',
+              boxShadow: '0 0 10px 4px rgba(255,0,0,0.7), 0 0 22px 8px rgba(255,0,0,0.35)',
+            }}
+          />
+        </div>
+      )}
+
+      {/* 📸 Photobooth polaroids — draggable, synced to both desktops. */}
+      {polaroids.map((p) => (
+        <div
+          key={p.id}
+          className="absolute select-none group cursor-grab active:cursor-grabbing"
+          style={{
+            left: p.x * window.innerWidth,
+            top: p.y * window.innerHeight,
+            transform: `translate(-50%, -50%) rotate(${(parseInt(p.id.slice(-2), 36) % 11) - 5}deg)`,
+            width: POLAROID_W,
+            zIndex: draggingPolaroidId === p.id ? 46 : 30,
+            filter: 'drop-shadow(2px 4px 4px rgba(0,0,0,0.45))',
+          }}
+          onMouseDown={(e) => handlePolaroidMouseDown(e, p)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            removePolaroid(p.id);
+          }}
+          title="Drag me · right-click to remove"
+        >
+          <img src={p.dataUrl} draggable={false} className="w-full block" alt="polaroid" />
+          <button
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              removePolaroid(p.id);
+            }}
+            className="absolute -top-2 -right-2 w-5 h-5 bg-white border-2 border-ink text-[10px] leading-none opacity-0 group-hover:opacity-100 transition"
+            title="Remove"
+          >
+            ✕
+          </button>
+        </div>
+      ))}
       {/* Faded leftovers (fishbone, etc.) — local visual only. */}
       {residues.map((r) => (
         <div
@@ -1287,7 +1537,6 @@ export default function PetOverlay() {
               left: p.x * window.innerWidth,
               top: p.y * window.innerHeight,
               transform: 'translate(-50%, -50%)',
-              fontSize: 26,
               opacity: op,
               filter: 'drop-shadow(1px 2px 1px rgba(0,0,0,0.35))',
               zIndex: isDragging ? 40 : undefined,
@@ -1296,7 +1545,7 @@ export default function PetOverlay() {
             onMouseDown={(e) => handlePinMouseDown(e, p)}
             onContextMenu={(e) => e.preventDefault()}
           >
-            {p.emoji}
+            <SandboxSprite emoji={p.emoji} size={30} />
           </div>
         );
       })}
@@ -1311,12 +1560,10 @@ export default function PetOverlay() {
             top: s.y,
             width: STICKER_SIZE,
             height: STICKER_SIZE,
-            fontSize: STICKER_SIZE - 4,
-            lineHeight: 1,
             filter: 'drop-shadow(1px 2px 2px rgba(0,0,0,0.35))',
           }}
         >
-          {s.emoji}
+          <SandboxSprite emoji={s.emoji} size={STICKER_SIZE} />
         </div>
       ))}
 
@@ -1359,21 +1606,45 @@ export default function PetOverlay() {
             />
           )}
 
-          <img
-            src={catSrc}
-            className={`pixel-art select-none cursor-pointer ${finalAnim}`}
+          {/* Cat + accessory share ONE animated wrapper so clothes stick to the
+              cat through every animation (walk bob, jump arc, groom, fall…). */}
+          <div
+            className={`relative ${finalAnim}`}
             style={{
               width: catSize,
               height: catSize,
-              filter: stageColorFilter(needs?.stage ?? 1),
               transformOrigin: motion === 'groom' ? 'bottom center' : 'center',
               transform: imgTransform,
             }}
-            alt={petName}
-            draggable={false}
-            onMouseDown={handleMouseDown}
-            onContextMenu={(e) => e.preventDefault()}
-          />
+          >
+            <img
+              src={catSrc}
+              className="pixel-art select-none cursor-pointer w-full h-full"
+              style={{ filter: stageColorFilter(needs?.stage ?? 1) }}
+              alt={petName}
+              draggable={false}
+              onMouseDown={handleMouseDown}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+
+            {/* 👗 Wardrobe accessory layered over the cat. */}
+            {accessoryDef && !asleep && (
+              <div
+                className="absolute left-1/2 top-1/2 pointer-events-none select-none"
+                style={{
+                  transform: `translate(-50%, -50%) translate(${accessoryDef.dx * catSize}px, ${accessoryDef.dy * catSize}px)`,
+                  fontSize: accessoryDef.scale * catSize,
+                  lineHeight: 1,
+                }}
+              >
+                {accessoryDef.icon ? (
+                  <img src={accessoryDef.icon} className="pixel-art w-full" style={{ width: accessoryDef.scale * catSize }} alt={accessoryDef.label} draggable={false} />
+                ) : (
+                  accessoryDef.emoji
+                )}
+              </div>
+            )}
+          </div>
 
           {heartEvent && (
             <>
