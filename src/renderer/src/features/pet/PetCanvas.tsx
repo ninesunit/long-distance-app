@@ -27,6 +27,8 @@ const POS_MS = 66;
 const IDLE_MS = 90000;
 const PET_GAIN = 30;
 const JUMP_MS = 900;
+const TRAP_MS = 3500; // how long the box/pickle/splash pose holds before the cat pops out
+const TRAP_COOLDOWN = 6000; // after popping out, don't re-spring the same trap for a bit
 
 interface Toy {
   id: string;
@@ -67,6 +69,7 @@ export default function PetCanvas() {
   const trapReqRef = useRef<PetReactionPayload | null>(null);
   const napReqRef = useRef(false); // partner's cat curled up on a pillow → we nap too
   const zoomReqRef = useRef(false); // partner's cat ate ice cream → zoomies here too
+  const commandReqRef = useRef<string | null>(null); // partner clicked a toy → send the cat to that pin
   const toyMoveReqRef = useRef<ToyTransformPayload[]>([]);
   const wakeRef = useRef<() => void>(() => {});
   const petNameRef = useRef('Kitty');
@@ -131,6 +134,12 @@ export default function PetCanvas() {
         if (p.action === 'zoom') {
           // Partner's cat ate ice cream — the authority runs the zoomies here too.
           zoomReqRef.current = true;
+          wakeRef.current();
+          return;
+        }
+        if (p.action === 'command') {
+          // Partner clicked a toy — the authority sends the cat over to it.
+          commandReqRef.current = p.pinId;
           wakeRef.current();
           return;
         }
@@ -254,15 +263,17 @@ export default function PetCanvas() {
       if (i >= 0) toys.splice(i, 1);
     };
 
-    // Bouncy toys so a swatted yarn ball rebounds off walls/floor instead of
-    // pinning into a corner. Higher restitution + lower air friction = livelier.
-    const TOY_RESTITUTION = 0.72;
+    // Only the YARN stays bouncy (it's meant to be batted around). Everything
+    // else barely bounces so it settles fast and the cat can interact right away
+    // instead of chasing a ball that's still ricocheting around.
+    const toyRestitution = (emoji: string) => (emoji === '🧶' ? 0.72 : 0.1);
+    const toyFriction = (emoji: string) => (emoji === '🧶' ? 0.05 : 0.35); // grippier = stops rolling quickly
 
     // Falling drop (local); becomes a shared pin once it settles.
     const dropToy = (emoji: string, x: number) => {
       loadToyImg(emoji);
       const floats = !!sandboxDef(emoji)?.floats;
-      const body = Matter.Bodies.circle(x, floats ? feetY() - H() * 0.35 : 40, 16, { restitution: TOY_RESTITUTION, friction: 0.05, frictionAir: 0.006, collisionFilter: TOY_MASK });
+      const body = Matter.Bodies.circle(x, floats ? feetY() - H() * 0.35 : 40, 16, { restitution: toyRestitution(emoji), friction: toyFriction(emoji), frictionAir: 0.01, collisionFilter: TOY_MASK });
       Matter.Composite.add(engine.world, body);
       toys.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, body, emoji, handled: false, floats });
       playPop();
@@ -271,7 +282,7 @@ export default function PetCanvas() {
     const createRestingToy = (pin: { id: string; emoji: string; x: number; y: number }) => {
       loadToyImg(pin.emoji);
       const floats = !!sandboxDef(pin.emoji)?.floats;
-      const body = Matter.Bodies.circle(pin.x * W(), pin.y * H(), 16, { restitution: TOY_RESTITUTION, friction: 0.08, frictionAir: 0.008, collisionFilter: TOY_MASK });
+      const body = Matter.Bodies.circle(pin.x * W(), pin.y * H(), 16, { restitution: toyRestitution(pin.emoji), friction: toyFriction(pin.emoji), frictionAir: 0.01, collisionFilter: TOY_MASK });
       // Rest static: a resting toy only ever moves when the local cat swats it or
       // a user drags it (both un-static it), so the two clients never diverge.
       Matter.Body.setStatic(body, true);
@@ -341,6 +352,9 @@ export default function PetCanvas() {
     let wasControlling = false;
     let draggedPolaroid: Polaroid | null = null;
     let draggedToy: Toy | null = null;
+    let toyDownAt = { x: 0, y: 0, moved: false }; // tap-vs-drag on a toy
+    let commandPinId: string | null = null; // a toy the user clicked → cat pathfinds to it
+    let commandUntil = 0; // give up on the command target after a while
     let lastPtr = { x: 0, y: 0, t: 0 };
     let ptrVel = { x: 0, y: 0 };
     let downAt = { x: 0, y: 0, moved: false };
@@ -365,6 +379,7 @@ export default function PetCanvas() {
     let trapPinId: string | null = null;
     let trapPinSeen = false; // have we ever seen the trapping pin locally? (race guard)
     let trapAt = 0; // when the trap started, for the pop-in animation
+    let trapUntil = 0; // when the trap auto-releases so the cat pops back out
     let reactSprite: Sheet | null = null; // brief non-trap reaction sprite (warm/sneeze)
     let reactUntil = 0;
     let nestToy: Toy | null = null; // the pillow the cat is currently sleeping on (drag together)
@@ -387,6 +402,12 @@ export default function PetCanvas() {
 
     const nearestInteractable = (): Toy | null => {
       const now = performance.now();
+      // A user-clicked toy takes priority — the cat heads straight for it.
+      if (commandPinId) {
+        const cmd = toys.find((t) => t.pinId === commandPinId && sandboxDef(t.emoji));
+        if (cmd) return cmd;
+        commandPinId = null; // it's gone
+      }
       let best: Toy | null = null;
       let bd = Infinity;
       for (const t of toys) {
@@ -424,15 +445,17 @@ export default function PetCanvas() {
       if (!def || !p) return;
       const name = petNameRef.current;
       const now = performance.now();
+      if (commandPinId && t.pinId === commandPinId) commandPinId = null; // command fulfilled
 
-      // Chaos traps: lock into a pose until the sticker is toggled off.
+      // Chaos traps: strike a pose for a few seconds, then pop back out (so the
+      // playground keeps flowing). Dragging the cat off releases it early.
       if (def.trap) {
         if (!t.pinId) return;
-        t.handled = true;
         trapSprite = trapSheets[t.emoji] ?? null;
         trapPinId = t.pinId;
         trapAt = now;
-        busyUntil = now + 3_600_000;
+        trapUntil = now + TRAP_MS;
+        busyUntil = now + TRAP_MS;
         say(`${name} got ${t.emoji === '💦' ? 'splashed' : t.emoji === '🥒' ? 'startled' : 'boxed'}!`);
         if (t.emoji === '💦') playSplash();
         else playBoing();
@@ -542,6 +565,20 @@ export default function PetCanvas() {
       interact(t);
     };
 
+    // Click a toy → send the cat pathfinding to it and force the interaction
+    // (synced: the authority actually drives, so we tell it via a command bcast).
+    const commandToy = (t: Toy) => {
+      if (!t.pinId) return;
+      commandPinId = t.pinId;
+      commandUntil = performance.now() + 9000;
+      t.handled = false;
+      t.nextInteract = 0;
+      bubble('On my way! 🐾', 1200);
+      const p = profileRef.current;
+      if (p) sendRef.current.sendPetReaction({ action: 'command', sprite: null, trap: false, pinId: t.pinId, arriveMs: 0, bubble: '', emoji: '', actorId: p.id });
+      wake();
+    };
+
     // ── Pointer ────────────────────────────────────────────────────────────
     const mouse = { x: -1, y: -1 };
     let interactive = false;
@@ -564,32 +601,34 @@ export default function PetCanvas() {
       }
     }, 300);
 
-    // Free a trapped cat by clicking it: remove the trapping sticker, which
-    // releases the pose on BOTH screens (pin-gone reconcile) regardless of who
-    // is the authority. Returns true if it handled the click.
-    const freeTrapIfClicked = (x: number, y: number): boolean => {
-      if (!trapSprite || !trapPinId || !overCat(x, y)) return false;
+    // Pop the cat out of a trap pose but KEEP the sticker (with a short cooldown)
+    // so you can immediately drag it onto the next toy — a proper sandbox. Synced
+    // via a release broadcast to the partner.
+    const releaseTrap = () => {
+      if (!trapSprite || !trapPinId) return;
       const p = profileRef.current;
       const pinId = trapPinId;
-      removePin(pinId).then(() => sendRef.current.sendPinsChanged());
+      const held = toys.find((t) => t.pinId === pinId);
+      if (held) held.nextInteract = performance.now() + TRAP_COOLDOWN;
       if (p) sendRef.current.sendPetReaction({ action: 'release', sprite: null, trap: false, pinId, arriveMs: 0, bubble: '', emoji: '', actorId: p.id });
       trapSprite = null;
       trapPinId = null;
+      trapUntil = 0;
       busyUntil = 0;
       playMeow();
       wake();
-      return true;
     };
 
     const onDown = (e: PointerEvent) => {
       resumeCatAudio();
-      if (freeTrapIfClicked(e.clientX, e.clientY)) return;
       const pol = overPolaroid(e.clientX, e.clientY);
       const onCat = overCat(e.clientX, e.clientY);
+      if (trapSprite && onCat) releaseTrap(); // pop out of the pose, then drag it away
       if (!onCat) {
         const toy = overToy(e.clientX, e.clientY);
         if (toy) {
           draggedToy = toy;
+          toyDownAt = { x: e.clientX, y: e.clientY, moved: false };
           Matter.Body.setStatic(toy.body, true);
           wake();
           return;
@@ -610,6 +649,10 @@ export default function PetCanvas() {
     };
     const onMove = (e: PointerEvent) => {
       if (draggedToy) {
+        // Below the drag threshold it's a click (→ command the cat), so don't
+        // actually move the toy until the pointer clearly drags.
+        if (!toyDownAt.moved && Math.hypot(e.clientX - toyDownAt.x, e.clientY - toyDownAt.y) < 6) return;
+        toyDownAt.moved = true;
         Matter.Body.setPosition(draggedToy.body, { x: e.clientX, y: e.clientY });
         Matter.Body.setVelocity(draggedToy.body, { x: 0, y: 0 });
         broadcastToyMove(draggedToy, false);
@@ -639,15 +682,20 @@ export default function PetCanvas() {
       if (draggedToy) {
         const toy = draggedToy;
         draggedToy = null;
-        toy.swats = 0; // moving it revives the cat's interest (yarn plays again)
-        toy.nextInteract = 0;
-        toy.userDragged = true; // its resting spot (after it falls) gets persisted once
-        // Let go with GRAVITY: release it dynamic so it falls/bounces to the
-        // ground instead of freezing mid-air. The per-frame toy pass streams the
-        // fall to the partner and rests + persists it once it settles.
-        if (!toy.floats) {
-          Matter.Body.setStatic(toy.body, false);
-          Matter.Body.setVelocity(toy.body, { x: 0, y: 0 });
+        if (!toyDownAt.moved) {
+          // TAP (no drag) → send the cat over to this toy and force the interaction.
+          commandToy(toy);
+        } else {
+          toy.swats = 0; // moving it revives the cat's interest (yarn plays again)
+          toy.nextInteract = 0;
+          toy.userDragged = true; // its resting spot (after it falls) gets persisted once
+          // Let go with GRAVITY: release it dynamic so it falls/bounces to the
+          // ground instead of freezing mid-air. The per-frame toy pass streams the
+          // fall to the partner and rests + persists it once it settles.
+          if (!toy.floats) {
+            Matter.Body.setStatic(toy.body, false);
+            Matter.Body.setVelocity(toy.body, { x: 0, y: 0 });
+          }
         }
         wake();
         return;
@@ -761,8 +809,11 @@ export default function PetCanvas() {
         trapReqRef.current = null;
         if (treq.action === 'release') {
           if (!treq.pinId || treq.pinId === trapPinId) {
+            const held = toys.find((t) => t.pinId === treq.pinId);
+            if (held) held.nextInteract = now + TRAP_COOLDOWN; // don't instantly re-trap
             trapSprite = null;
             trapPinId = null;
+            trapUntil = 0;
             busyUntil = 0;
             wake();
           }
@@ -771,19 +822,36 @@ export default function PetCanvas() {
           trapPinId = treq.pinId ?? null;
           trapPinSeen = false; // wait until we actually see the pin before auto-releasing
           trapAt = now;
+          trapUntil = now + TRAP_MS; // mirror the timed pose so both pop out together
           wake();
         }
       }
 
-      // Release a trap once its sticker is gone — but only after we've confirmed
-      // the pin exists locally, so a reaction that races ahead of pin-reconcile
-      // doesn't clear the pose the instant it's applied (the "pickle" bug).
+      // Auto-release the pose after a few seconds and cool the sticker down so it
+      // doesn't instantly re-spring — keeps the playground flowing.
+      if (trapSprite && trapUntil && now > trapUntil) {
+        const held = toys.find((t) => t.pinId === trapPinId);
+        if (held) held.nextInteract = now + TRAP_COOLDOWN;
+        const p = profileRef.current;
+        if (p && trapPinId) sendRef.current.sendPetReaction({ action: 'release', sprite: null, trap: false, pinId: trapPinId, arriveMs: 0, bubble: '', emoji: '', actorId: p.id });
+        trapSprite = null;
+        trapPinId = null;
+        trapUntil = 0;
+        busyUntil = 0;
+        playMeow();
+        wake();
+      }
+
+      // Release a trap if its sticker is removed entirely — but only after we've
+      // confirmed the pin existed locally, so a reaction that races ahead of
+      // pin-reconcile doesn't clear the pose the instant it's applied.
       if (trapPinId) {
         const hasPin = toys.some((t) => t.pinId === trapPinId);
         if (hasPin) trapPinSeen = true;
         else if (trapPinSeen) {
           trapSprite = null;
           trapPinId = null;
+          trapUntil = 0;
           busyUntil = 0;
           playMeow();
           wake();
@@ -803,6 +871,20 @@ export default function PetCanvas() {
         zoomUntil = now + 6000;
         asleep = false;
       }
+      // Partner clicked a toy — head the cat over to it.
+      if (commandReqRef.current) {
+        const cmd = toys.find((t) => t.pinId === commandReqRef.current);
+        commandPinId = commandReqRef.current;
+        commandUntil = now + 9000;
+        if (cmd) {
+          cmd.handled = false;
+          cmd.nextInteract = 0;
+        }
+        commandReqRef.current = null;
+        asleep = false;
+        wake();
+      }
+      if (commandPinId && now > commandUntil) commandPinId = null; // gave up reaching it
 
       // Laser: shine our cursor as the dot and stream it to the partner. Only
       // when a partner is actually present, and throttled to 10/s (NOT 20/s) so
@@ -914,31 +996,30 @@ export default function PetCanvas() {
             const dx = fx - cat.position.x;
             const isBug = item.floats;
             if (isBug) {
-              if (Math.abs(dx) < 34 && Math.abs(cat.position.y - fy) < 44) {
+              if (Math.abs(dx) < 40 && Math.abs(cat.position.y - fy) < 52) {
                 interact(item);
               } else if (onGround) {
                 facingLeft = dx < 0;
                 Matter.Body.setVelocity(cat, { x: Math.max(-3.5, Math.min(3.5, dx * 0.05)), y: cat.velocity.y });
-                if (Math.abs(dx) < 55 && now > jumpUntil) {
-                  const h = Math.max(0, feetY() - fy);
-                  Matter.Body.setVelocity(cat, { x: dx * 0.08, y: -Math.min(29, Math.sqrt(2.2 * h) + 3) });
+                if (Math.abs(dx) < 60 && now > jumpUntil) {
+                  // Leap up to the butterfly (calibrated like the laser pounce).
+                  const reach = Math.max(10, feetY() - fy - CATS * 0.5);
+                  const vy = Math.sqrt(jumpCoeff * reach);
+                  const vx = Math.max(-14, Math.min(14, dx / (vy / (jumpCoeff / 2))));
+                  Matter.Body.setVelocity(cat, { x: vx, y: -vy });
+                  jumpTrack = { targetReach: reach, launchBottom: catBottom(), peak: 0 };
                   jumpUntil = now + JUMP_MS;
                 }
               }
-            } else if (Math.abs(dx) < 30 && onGround) {
+            } else if (Math.abs(dx) < 34 && onGround) {
               interact(item);
             } else if (onGround) {
+              // Walk straight to it, slowing on approach so we settle within
+              // reach instead of overshooting and leaping back and forth over it.
               facingLeft = dx < 0;
-              Matter.Body.setVelocity(cat, { x: Math.max(-3.8, Math.min(3.8, dx * 0.05)), y: cat.velocity.y });
-              const isTrap = !!sandboxDef(item.emoji)?.trap;
-              if (isTrap && Math.abs(dx) < 80 && now > jumpUntil) {
-                // Pounce into the box / pickle / splash as it arrives.
-                Matter.Body.setVelocity(cat, { x: dx * 0.12, y: -12 });
-                jumpUntil = now + JUMP_MS;
-              } else if (Math.abs(dx) > W() * 0.3 && Math.random() < 0.03 && now > jumpUntil) {
-                Matter.Body.setVelocity(cat, { x: Math.sign(dx) * 4, y: -11 });
-                jumpUntil = now + JUMP_MS;
-              }
+              const near = Math.abs(dx) < 120;
+              const maxV = near ? 2.6 : 4.4;
+              Matter.Body.setVelocity(cat, { x: Math.max(-maxV, Math.min(maxV, dx * (near ? 0.08 : 0.06))), y: cat.velocity.y });
             }
           } else {
             if (now >= nextThink) {
