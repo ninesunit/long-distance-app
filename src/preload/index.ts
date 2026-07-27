@@ -85,6 +85,8 @@ const api = {
     };
   },
 
+  getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
+
   // --- Auto-update (manual control from Settings) ---
   checkForUpdate: (): Promise<{ state: 'dev' | 'checked' | 'error' }> => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.send('update:download'),

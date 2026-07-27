@@ -19,6 +19,7 @@ export default function SettingsPopup() {
   const [nameInput, setNameInput] = useState('');
   const [partnerName, setPartnerName] = useState('');
   const [lampGlow, setLampGlow] = useState(0);
+  const [appVersion, setAppVersion] = useState('');
   const lampIntensitiesRef = useRef<Record<string, number>>({});
   const [update, setUpdate] = useState<{
     state: 'idle' | 'available' | 'downloading' | 'downloaded' | 'error';
@@ -65,6 +66,7 @@ export default function SettingsPopup() {
       }
     });
     window.api.checkForUpdate();
+    window.api.getAppVersion().then(setAppVersion);
     const reCheck = window.api.onPopupShown(() => window.api.checkForUpdate());
     return () => {
       unsub();
@@ -121,7 +123,10 @@ export default function SettingsPopup() {
       <div className="drag-region absolute top-0 left-0 w-full h-5" />
       <div className="pixel-window relative w-full h-full flex flex-col gap-3 p-4 overflow-y-auto no-drag">
           <LampGlowLayer intensity={lampGlow} />
-          <p className="font-pixel text-[10px] text-ink">⚙️ Settings</p>
+          <div className="flex items-baseline justify-between">
+            <p className="font-pixel text-[10px] text-ink">⚙️ Settings</p>
+            {appVersion && <p className="font-pixel text-[8px] text-ink-soft">v{appVersion}</p>}
+          </div>
 
           <div className="flex items-center gap-2">
             <p className="text-xs text-ink-soft">{connected ? '🟢 Connected' : '🔴 Disconnected'}</p>

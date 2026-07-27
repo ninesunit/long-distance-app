@@ -66,6 +66,7 @@ export default function PetCanvas() {
   const pinsDirtyRef = useRef(true);
   const trapReqRef = useRef<PetReactionPayload | null>(null);
   const napReqRef = useRef(false); // partner's cat curled up on a pillow → we nap too
+  const zoomReqRef = useRef(false); // partner's cat ate ice cream → zoomies here too
   const toyMoveReqRef = useRef<ToyTransformPayload[]>([]);
   const wakeRef = useRef<() => void>(() => {});
   const petNameRef = useRef('Kitty');
@@ -124,6 +125,12 @@ export default function PetCanvas() {
         if (p.action === 'release') {
           // Partner freed a trapped cat — the loop clears the matching trap.
           trapReqRef.current = p;
+          wakeRef.current();
+          return;
+        }
+        if (p.action === 'zoom') {
+          // Partner's cat ate ice cream — the authority runs the zoomies here too.
+          zoomReqRef.current = true;
           wakeRef.current();
           return;
         }
@@ -347,6 +354,13 @@ export default function PetCanvas() {
     let lastActive = performance.now();
     let laserActive = false;
     let jumpUntil = 0;
+    // Self-calibrating laser pounce: we don't hard-code the engine's gravity, we
+    // watch how high a jump actually reached and correct so the APEX lands on the
+    // cursor within a jump or two (v = sqrt(jumpCoeff · reach); apex = reach when
+    // jumpCoeff = 2·gravityPerStep). Starts low so it never over-shoots wildly.
+    let jumpCoeff = 0.6;
+    let jumpTrack: { targetReach: number; launchBottom: number; peak: number } | null = null;
+    let zoomUntil = 0; // ice-cream / cupcake "zoomies" — the cat sprints around
     let trapSprite: Sheet | null = null;
     let trapPinId: string | null = null;
     let trapPinSeen = false; // have we ever seen the trapping pin locally? (race guard)
@@ -378,7 +392,7 @@ export default function PetCanvas() {
       for (const t of toys) {
         const def = sandboxDef(t.emoji);
         if (!def) continue;
-        if (def.trap) continue; // box/pickle/splash only trigger on drag-drop, so the cat can roam the playground freely
+        if (def.trap && (t.handled || !t.pinId)) continue; // a sprung trap is done; wait for the pin before springing
         if (!def.consume && def.action !== 'swat' && t.handled) continue; // one-shot items done
         if (t.nextInteract && now < t.nextInteract) continue; // yarn play cooldown
         const d = Math.abs(t.body.position.x - cat.position.x);
@@ -430,12 +444,16 @@ export default function PetCanvas() {
       switch (def.action) {
         case 'eat':
         case 'drink':
-          say(`${name} ${VERB[def.action]} the ${t.emoji}`);
+          say(def.zoomies ? `${name} got the ZOOMIES! 💨` : `${name} ${VERB[def.action]} the ${t.emoji}`);
           busyUntil = now + 500; // snappy so spammed treats get eaten quickly
           await consumePin(t);
           playCrunch();
           applyDeltas(def.deltas);
-          bcast(def, t, null, false, `${name} ${VERB[def.action]} a treat`);
+          if (def.zoomies) {
+            zoomUntil = now + 6000; // sugar rush — sprint around like crazy
+            sendRef.current.sendPetReaction({ action: 'zoom', sprite: null, trap: false, pinId: null, arriveMs: 0, bubble: '', emoji: '', actorId: p.id });
+          }
+          bcast(def, t, null, false, def.zoomies ? `${name} got the zoomies!` : `${name} ${VERB[def.action]} a treat`);
           break;
         case 'warm':
           reactSprite = trapSheets['🔥'] ?? null; // warming-paws sprite
@@ -471,9 +489,7 @@ export default function PetCanvas() {
           bcast(def, t, null, false, `${name} sneezed!`);
           break;
         case 'swat': {
-          t.swats = (t.swats ?? 0) + 1;
-          const unravelled = t.swats >= (def.swatsToBreak ?? 3);
-          say(unravelled ? `${name} unravelled the ${t.emoji}!` : `${name} batted the ${t.emoji}`);
+          say(`${name} batted the ${t.emoji}`);
           busyUntil = now + 350;
           applyDeltas(def.deltas);
           Matter.Body.setStatic(t.body, false);
@@ -483,9 +499,7 @@ export default function PetCanvas() {
           const nearWall = t.body.position.x < W() * 0.14 || t.body.position.x > W() * 0.86;
           const dir = nearWall ? Math.sign(W() / 2 - t.body.position.x) : t.body.position.x < cat.position.x ? -1 : 1;
           Matter.Body.setVelocity(t.body, { x: dir * (9 + Math.random() * 4), y: -(8 + Math.random() * 4) });
-          // Play a few times, then lose interest so it isn't an endless loop
-          // (which would stream position updates forever). Drag it to replay.
-          t.nextInteract = unravelled ? Number.MAX_SAFE_INTEGER : now + 1400;
+          t.nextInteract = now + 1400; // endless play — chase & bat it again after a short beat
           playBoing();
           bcast(def, t, null, false, `${name} plays with the yarn`);
           break;
@@ -588,6 +602,7 @@ export default function PetCanvas() {
       }
       dragging = true;
       flinging = false;
+      jumpTrack = null; // a grab mid-jump shouldn't corrupt the pounce calibration
       downAt = { x: e.clientX, y: e.clientY, moved: false };
       Matter.Body.setStatic(cat, true);
       lastPtr = { x: e.clientX, y: e.clientY, t: performance.now() };
@@ -655,12 +670,11 @@ export default function PetCanvas() {
           applyDeltas({ happiness: PET_GAIN });
         }
       } else {
-        // Dropped gently ONTO a sticker? Force that interaction (box→cat-box,
+        // Dropped ONTO a sticker? Force that interaction (box→cat-box,
         // splash→wet, pickle→startled, fire→warm, flower→sniff, pillow→sleep)
-        // instead of flinging. A fast fling still throws the cat free.
-        // Works from either machine — interact() broadcasts the reaction.
-        const speed = Math.hypot(ptrVel.x, ptrVel.y);
-        const dropTarget = speed < 12 ? toyUnderCat() : null;
+        // — a deliberate drop always wins over a fling. Works from either
+        // machine (interact() broadcasts the reaction / trap).
+        const dropTarget = toyUnderCat();
         if (dropTarget) {
           Matter.Body.setVelocity(cat, { x: 0, y: 0 });
           forceInteract(dropTarget);
@@ -783,6 +797,12 @@ export default function PetCanvas() {
         asleep = true;
         lastActive = now - IDLE_MS - 1;
       }
+      // Partner's cat got the zoomies — the authority sprints so both sides see it.
+      if (zoomReqRef.current) {
+        zoomReqRef.current = false;
+        zoomUntil = now + 6000;
+        asleep = false;
+      }
 
       // Laser: shine our cursor as the dot and stream it to the partner. Only
       // when a partner is actually present, and throttled to 10/s (NOT 20/s) so
@@ -802,6 +822,15 @@ export default function PetCanvas() {
       // default driver runs the roaming AI and the other side mirrors it fully.
       const handsOnRemote = now < remoteHandsOnRef.current;
       const onGround = catBottom() > feetY() - 6;
+      // Calibrate the laser pounce: measure how high the last jump actually went
+      // and nudge jumpCoeff so the next apex matches the target reach (pinpoint).
+      if (jumpTrack) {
+        jumpTrack.peak = Math.max(jumpTrack.peak, jumpTrack.launchBottom - catBottom());
+        if (onGround && jumpTrack.peak > 6) {
+          jumpCoeff = Math.max(0.15, Math.min(4, jumpCoeff * (jumpTrack.targetReach / jumpTrack.peak)));
+          jumpTrack = null;
+        }
+      }
       if (flinging && onGround && Math.abs(cat.velocity.x) < 0.7 && Math.abs(cat.velocity.y) < 0.7) flinging = false;
       const iControl = dragging || flinging || (!handsOnRemote && driver);
       if (wasControlling && !iControl) controlReleasedAt = now; // just handed back
@@ -848,15 +877,33 @@ export default function PetCanvas() {
             const dx = lx - cat.position.x;
             facingLeft = dx < 0;
             Matter.Body.setVelocity(cat, { x: Math.max(-7, Math.min(7, dx * 0.09)), y: cat.velocity.y });
-            // Pounce so the ballistic APEX lands exactly on the cursor — height AND
-            // x. No cap: a low cursor = a small hop, a high cursor = a big leap,
-            // tracking the dot pinpoint. (engine gravity y=1.1 → apex = v²/2.2)
-            if (heightPx > 16 && Math.abs(dx) < W() * 0.45 && now > jumpUntil) {
-              const vy = Math.sqrt(2.2 * heightPx); // reach exactly heightPx at apex
-              const tApex = vy / 1.1; // engine steps until the apex
+            // Pounce so the cat's BODY (not just its feet) lands on the dot — hence
+            // reach = height minus most of the cat's size. `jumpCoeff` self-tunes
+            // (below) so the apex is pinpoint regardless of the engine's gravity.
+            const reach = heightPx - CATS * 0.6;
+            if (reach > 8 && Math.abs(dx) < W() * 0.5 && now > jumpUntil) {
+              const vy = Math.sqrt(jumpCoeff * reach); // apex ≈ reach
+              const gPerStep = jumpCoeff / 2; // apex = vy²/(2·g) ⇒ g = jumpCoeff/2
+              const tApex = vy / gPerStep; // engine steps to the apex
               const vx = Math.max(-26, Math.min(26, dx / tApex)); // arrive over the dot at apex
               Matter.Body.setVelocity(cat, { x: vx, y: -vy });
+              jumpTrack = { targetReach: reach, launchBottom: catBottom(), peak: 0 };
               jumpUntil = now + 550; // re-pounce quickly so it keeps chasing a moving dot
+            }
+          }
+        } else if (now < zoomUntil) {
+          // 🍦 ZOOMIES — dart back and forth fast with excited little hops.
+          if (now >= nextThink) {
+            targetX = 60 + Math.random() * (W() - 120);
+            nextThink = now + 250 + Math.random() * 400;
+          }
+          if (onGround) {
+            const dx = targetX - cat.position.x;
+            facingLeft = dx < 0;
+            Matter.Body.setVelocity(cat, { x: Math.max(-9.5, Math.min(9.5, dx * 0.16)), y: cat.velocity.y });
+            if (Math.random() < 0.05 && now > jumpUntil) {
+              Matter.Body.setVelocity(cat, { x: cat.velocity.x, y: -9 });
+              jumpUntil = now + 350;
             }
           }
         } else {
@@ -883,7 +930,12 @@ export default function PetCanvas() {
             } else if (onGround) {
               facingLeft = dx < 0;
               Matter.Body.setVelocity(cat, { x: Math.max(-3.8, Math.min(3.8, dx * 0.05)), y: cat.velocity.y });
-              if (Math.abs(dx) > W() * 0.3 && Math.random() < 0.03 && now > jumpUntil) {
+              const isTrap = !!sandboxDef(item.emoji)?.trap;
+              if (isTrap && Math.abs(dx) < 80 && now > jumpUntil) {
+                // Pounce into the box / pickle / splash as it arrives.
+                Matter.Body.setVelocity(cat, { x: dx * 0.12, y: -12 });
+                jumpUntil = now + JUMP_MS;
+              } else if (Math.abs(dx) > W() * 0.3 && Math.random() < 0.03 && now > jumpUntil) {
                 Matter.Body.setVelocity(cat, { x: Math.sign(dx) * 4, y: -11 });
                 jumpUntil = now + JUMP_MS;
               }
@@ -960,10 +1012,11 @@ export default function PetCanvas() {
           ctx.imageSmoothingEnabled = false;
           ctx.drawImage(img, -sz / 2, -sz / 2, sz, sz);
         } else {
-          ctx.fillStyle = '#e07a9a';
-          ctx.beginPath();
-          ctx.arc(0, 0, 16, 0, Math.PI * 2);
-          ctx.fill();
+          // No pixel icon → draw the emoji itself (e.g. 🍦) rather than a blob.
+          ctx.font = '28px serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(t.emoji, 0, 0);
         }
         ctx.restore();
       }

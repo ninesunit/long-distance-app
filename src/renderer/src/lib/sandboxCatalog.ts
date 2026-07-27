@@ -72,6 +72,18 @@ export const SANDBOX: SandboxDef[] = [
     arriveMs: 2600,
     hint: 'Milk — the cat laps it up (Thirst +25)',
   },
+  {
+    emoji: '🍦',
+    label: 'Ice cream',
+    category: 'consumable',
+    action: 'eat',
+    deltas: { happiness: 12, energy: 20 },
+    consume: true,
+    spammable: true,
+    zoomies: true,
+    arriveMs: 1600,
+    hint: 'Ice cream — a cold treat that sends the cat into the zoomies! 💨',
+  },
 
   // 🛋️ Cozy — persist, become idle anchors / resting spots.
   {

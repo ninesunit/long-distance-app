@@ -87,6 +87,8 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC.GET_PET_SETTINGS, () => petSettings);
 
+  ipcMain.handle('app:get-version', () => app.getVersion());
+
   ipcMain.on(IPC.SET_PET_INTERACTIVE, (_e, interactive: boolean) => {
     const overlay = getPetOverlayWindow();
     if (!overlay) return;
