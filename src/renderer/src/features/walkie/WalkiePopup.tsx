@@ -41,6 +41,7 @@ export default function WalkiePopup() {
           onChange={(e) => {
             setMicId(e.target.value);
             localStorage.setItem('walkie.mic', e.target.value);
+            window.api.setWalkieDevices({ micId: e.target.value || undefined, speakerId: speakerId || undefined });
           }}
           className="pixel-input text-[10px] px-2 py-1.5"
         >
@@ -58,6 +59,7 @@ export default function WalkiePopup() {
           onChange={(e) => {
             setSpeakerId(e.target.value);
             localStorage.setItem('walkie.speaker', e.target.value);
+            window.api.setWalkieDevices({ micId: micId || undefined, speakerId: e.target.value || undefined });
           }}
           className="pixel-input text-[10px] px-2 py-1.5"
         >

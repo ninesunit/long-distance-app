@@ -98,4 +98,11 @@ export function registerIpcHandlers(): void {
   ipcMain.on(IPC.SPAWN_STICKER, (_e, payload) => {
     getPetOverlayWindow()?.webContents.send(IPC.SPAWN_STICKER, payload);
   });
+
+  // Walkie audio devices are chosen in the Walkie popup but the mic + WebRTC
+  // live on the dock (a separate window). Relay the change so the dock re-points
+  // its mic/output live instead of only after an app restart.
+  ipcMain.on('walkie:devices-changed', (_e, devices) => {
+    BrowserWindow.getAllWindows().forEach((win) => win.webContents.send('walkie:devices-changed', devices));
+  });
 }

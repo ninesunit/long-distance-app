@@ -71,7 +71,27 @@ export interface PetPositionPayload {
   x: number;
   y: number;
   facingLeft: boolean;
-  state: 'roam' | 'run' | 'jump' | 'drag' | 'fall' | 'fling' | 'idle';
+  // 'drag' | 'fall' | 'fling' are "hands-on" states — receiving one means the
+  // partner is actively manipulating the cat, so the other side yields control.
+  state: 'roam' | 'run' | 'jump' | 'drag' | 'fall' | 'fling' | 'idle' | 'sleep';
+  actorId: string;
+}
+
+// A toy body (yarn etc.) being moved — by the cat swatting it or a user dragging
+// it. Normalized coords, broadcast only WHILE the toy is in motion (throttled),
+// so the partner's identical toy tracks it. Persisted to the pin only on settle.
+export interface ToyTransformPayload {
+  pinId: string;
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  settled: boolean; // final frame — the partner should stop and rest the toy
+  actorId: string;
+}
+
+// Photobooth: "snap on 3" — the presser broadcasts a shared start time so both
+// clients run the identical countdown and capture at the same instant.
+export interface PhotoSnapPayload {
+  startAt: number; // epoch ms when the countdown began
   actorId: string;
 }
 

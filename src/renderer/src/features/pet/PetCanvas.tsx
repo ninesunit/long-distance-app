@@ -4,7 +4,7 @@ import { useAuth } from '../auth/useAuth';
 import { useCoupleChannel } from '../realtime/useCoupleChannel';
 import { fetchPetData } from '../../lib/petStore';
 import { fetchNeeds, applyStatDeltas, type PetNeeds } from '../../lib/needsStore';
-import { fetchPins, addPin, removePin } from '../../lib/pinsStore';
+import { fetchPins, addPin, removePin, updatePin } from '../../lib/pinsStore';
 import { accessoryById, type Accessory } from '../../lib/wardrobe';
 import { sandboxDef } from '../../lib/sandboxCatalog';
 import { buildGifAtlas, staticSheet, atlasToSheet, loadImage, Animator, type Sheet } from '../../lib/sprite';
@@ -19,6 +19,7 @@ import type {
   PetBroadcastPayload,
   PetReactionPayload,
   NoteBroadcastPayload,
+  ToyTransformPayload,
 } from '../../../../shared/types';
 
 // ── The pet, fully on the canvas + Matter.js engine (path A parity) ─────────
@@ -36,6 +37,8 @@ interface Toy {
   floats: boolean;
   persisting?: boolean;
   nextInteract?: number; // cooldown so the cat replays with a toy (yarn)
+  swats?: number; // how many times the cat has batted this toy (yarn → unravels)
+  userDragged?: boolean; // a person just dragged it → persist its resting spot once
 }
 interface Polaroid {
   id: string;
@@ -48,13 +51,22 @@ export default function PetCanvas() {
   const { profile } = useAuth();
   const [accessory, setAccessory] = useState<string | null>(null);
 
-  const mirrorRef = useRef<{ x: number; facingLeft: boolean } | null>(null);
+  // Full mirror of the partner's cat: position (x/y normalized 0..1), facing,
+  // motion state + when it arrived. The follower puppets ALL of this (not just x)
+  // so it shows the right walk/jump/drag/fall sprite instead of a static picture
+  // sliding around.
+  const mirrorRef = useRef<{ x: number; y: number; facingLeft: boolean; state: PetPositionPayload['state']; at: number } | null>(null);
+  // Until when the partner is actively hands-on (dragging/flinging) — while set,
+  // WE yield authority even if we're the default driver, so their drag wins.
+  const remoteHandsOnRef = useRef(0);
   const needsRef = useRef<PetNeeds | null>(null);
   const laserRef = useRef<{ x: number; y: number } | null>(null);
   const heartRef = useRef<{ text: string; until: number } | null>(null);
   const polaroidsRef = useRef<Polaroid[]>([]);
   const pinsDirtyRef = useRef(true);
   const trapReqRef = useRef<PetReactionPayload | null>(null);
+  const napReqRef = useRef(false); // partner's cat curled up on a pillow → we nap too
+  const toyMoveReqRef = useRef<ToyTransformPayload[]>([]);
   const wakeRef = useRef<() => void>(() => {});
   const petNameRef = useRef('Kitty');
   const catSizeRef = useRef(74);
@@ -77,6 +89,7 @@ export default function PetCanvas() {
     sendPinsChanged,
     sendPolaroid,
     sendPetReaction,
+    sendToyTransform,
     partnerPresent,
   } = useCoupleChannel(
     profile?.id,
@@ -84,8 +97,10 @@ export default function PetCanvas() {
     {
       onPetPosition: (p: PetPositionPayload) => {
         if (p.actorId === profile?.id) return;
-        mirrorRef.current = { x: p.x, facingLeft: p.facingLeft };
-        wakeRef.current();
+        mirrorRef.current = { x: p.x, y: p.y, facingLeft: p.facingLeft, state: p.state, at: performance.now() };
+        // A hands-on state means the partner grabbed the cat — yield to them.
+        if (p.state === 'drag' || p.state === 'fling' || p.state === 'fall') remoteHandsOnRef.current = performance.now() + 1500;
+        if (p.state !== 'sleep') wakeRef.current();
       },
       onWardrobe: (p: WardrobePayload) => setAccessory(p.accessory),
       onNeedsUpdate: (p: NeedsBroadcastPayload) =>
@@ -106,9 +121,21 @@ export default function PetCanvas() {
       },
       onPolaroid: (p: PolaroidPayload) => handlePolaroid(p),
       onPetReaction: (p: PetReactionPayload) => {
+        if (p.action === 'release') {
+          // Partner freed a trapped cat — the loop clears the matching trap.
+          trapReqRef.current = p;
+          wakeRef.current();
+          return;
+        }
         heartRef.current = { text: p.bubble, until: performance.now() + 2600 };
         if (p.trap) trapReqRef.current = p;
+        if (p.action === 'nest') napReqRef.current = true; // partner tucked the cat in
         playMeow();
+        wakeRef.current();
+      },
+      onToyTransform: (p: ToyTransformPayload) => {
+        if (p.actorId === profile?.id) return;
+        toyMoveReqRef.current.push(p);
         wakeRef.current();
       },
       onNoteSent: (p: NoteBroadcastPayload) => {
@@ -120,16 +147,21 @@ export default function PetCanvas() {
     { trackPresence: true }
   );
 
-  const isDriver = !partnerPresent || !profile?.partner_id || (!!profile && profile.id < profile.partner_id);
+  // The "default driver" (stable authority) runs the roaming AI when nobody is
+  // hands-on: the lower UUID, or ourselves when alone. Either partner can seize
+  // temporary control by grabbing the cat (see iControl in the loop).
+  const isDefaultDriver = !partnerPresent || !profile?.partner_id || (!!profile && profile.id < profile.partner_id);
 
   const driverRef = useRef(true);
-  driverRef.current = isDriver;
+  driverRef.current = isDefaultDriver;
+  const partnerPresentRef = useRef(false);
+  partnerPresentRef.current = partnerPresent;
   const accessoryRef = useRef<string | null>(null);
   accessoryRef.current = accessory;
   const profileRef = useRef(profile);
   profileRef.current = profile;
-  const sendRef = useRef({ sendPetPosition, sendLaser, sendPolaroid, sendPetInteraction, sendNeedsUpdate, sendPinsChanged, sendPetReaction });
-  sendRef.current = { sendPetPosition, sendLaser, sendPolaroid, sendPetInteraction, sendNeedsUpdate, sendPinsChanged, sendPetReaction };
+  const sendRef = useRef({ sendPetPosition, sendLaser, sendPolaroid, sendPetInteraction, sendNeedsUpdate, sendPinsChanged, sendPetReaction, sendToyTransform });
+  sendRef.current = { sendPetPosition, sendLaser, sendPolaroid, sendPetInteraction, sendNeedsUpdate, sendPinsChanged, sendPetReaction, sendToyTransform };
 
   useEffect(() => {
     if (!profile?.partner_id) return;
@@ -215,11 +247,15 @@ export default function PetCanvas() {
       if (i >= 0) toys.splice(i, 1);
     };
 
+    // Bouncy toys so a swatted yarn ball rebounds off walls/floor instead of
+    // pinning into a corner. Higher restitution + lower air friction = livelier.
+    const TOY_RESTITUTION = 0.72;
+
     // Falling drop (local); becomes a shared pin once it settles.
     const dropToy = (emoji: string, x: number) => {
       loadToyImg(emoji);
       const floats = !!sandboxDef(emoji)?.floats;
-      const body = Matter.Bodies.circle(x, floats ? feetY() - H() * 0.35 : 40, 16, { restitution: 0.5, friction: 0.05, frictionAir: 0.008, collisionFilter: TOY_MASK });
+      const body = Matter.Bodies.circle(x, floats ? feetY() - H() * 0.35 : 40, 16, { restitution: TOY_RESTITUTION, friction: 0.05, frictionAir: 0.006, collisionFilter: TOY_MASK });
       Matter.Composite.add(engine.world, body);
       toys.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, body, emoji, handled: false, floats });
       playPop();
@@ -228,10 +264,29 @@ export default function PetCanvas() {
     const createRestingToy = (pin: { id: string; emoji: string; x: number; y: number }) => {
       loadToyImg(pin.emoji);
       const floats = !!sandboxDef(pin.emoji)?.floats;
-      const body = Matter.Bodies.circle(pin.x * W(), pin.y * H(), 16, { restitution: 0.4, friction: 0.1, frictionAir: 0.01, collisionFilter: TOY_MASK });
-      if (floats) Matter.Body.setStatic(body, true);
+      const body = Matter.Bodies.circle(pin.x * W(), pin.y * H(), 16, { restitution: TOY_RESTITUTION, friction: 0.08, frictionAir: 0.008, collisionFilter: TOY_MASK });
+      // Rest static: a resting toy only ever moves when the local cat swats it or
+      // a user drags it (both un-static it), so the two clients never diverge.
+      Matter.Body.setStatic(body, true);
       Matter.Composite.add(engine.world, body);
       toys.push({ id: pin.id, pinId: pin.id, body, emoji: pin.emoji, handled: false, floats });
+    };
+
+    // Broadcast a toy's live position to the partner (throttled per-toy) so their
+    // identical toy tracks it as the cat bats it around or a user drags it.
+    // `persist` writes the resting spot to the DB — reserved for deliberate user
+    // drags; a cat batting yarn settles constantly and must NOT hammer the DB.
+    const toyBroadcastAt: Record<string, number> = {};
+    const broadcastToyMove = (t: Toy, settled: boolean, persist = false) => {
+      const p = profileRef.current;
+      if (!p?.partner_id || !t.pinId || !partnerPresentRef.current) return;
+      const now = performance.now();
+      if (!settled && now - (toyBroadcastAt[t.pinId] ?? 0) < POS_MS) return;
+      toyBroadcastAt[t.pinId] = now;
+      const nx = Math.max(0.02, Math.min(0.98, t.body.position.x / W()));
+      const ny = Math.max(0.04, Math.min(0.98, t.body.position.y / H()));
+      sendRef.current.sendToyTransform({ pinId: t.pinId, x: nx, y: ny, settled, actorId: p.id });
+      if (settled && persist) updatePin(t.pinId, { x: nx, y: ny });
     };
 
     // A locally-dropped toy, once it settles, becomes a shared DB pin so the
@@ -274,11 +329,19 @@ export default function PetCanvas() {
     let targetX = W() * 0.6;
     let nextThink = 0;
     let dragging = false;
+    let flinging = false; // we flung the cat locally; still settling → we control
+    let controlReleasedAt = 0; // when we last handed authority back (mirror-staleness guard)
+    let wasControlling = false;
     let draggedPolaroid: Polaroid | null = null;
+    let draggedToy: Toy | null = null;
     let lastPtr = { x: 0, y: 0, t: 0 };
     let ptrVel = { x: 0, y: 0 };
     let downAt = { x: 0, y: 0, moved: false };
     let lastBroadcast = 0;
+    let lastLaserBroadcast = 0;
+    let lastSentX = 0;
+    let lastSentY = 0;
+    let lastSentState: PetPositionPayload['state'] | '' = '';
     let busyUntil = 0;
     let asleep = false;
     let lastActive = performance.now();
@@ -286,9 +349,11 @@ export default function PetCanvas() {
     let jumpUntil = 0;
     let trapSprite: Sheet | null = null;
     let trapPinId: string | null = null;
+    let trapPinSeen = false; // have we ever seen the trapping pin locally? (race guard)
     let trapAt = 0; // when the trap started, for the pop-in animation
     let reactSprite: Sheet | null = null; // brief non-trap reaction sprite (warm/sneeze)
     let reactUntil = 0;
+    let nestToy: Toy | null = null; // the pillow the cat is currently sleeping on (drag together)
 
     const wake = () => {
       lastActive = performance.now();
@@ -313,6 +378,7 @@ export default function PetCanvas() {
       for (const t of toys) {
         const def = sandboxDef(t.emoji);
         if (!def) continue;
+        if (def.trap) continue; // box/pickle/splash only trigger on drag-drop, so the cat can roam the playground freely
         if (!def.consume && def.action !== 'swat' && t.handled) continue; // one-shot items done
         if (t.nextInteract && now < t.nextInteract) continue; // yarn play cooldown
         const d = Math.abs(t.body.position.x - cat.position.x);
@@ -375,7 +441,7 @@ export default function PetCanvas() {
           reactSprite = trapSheets['🔥'] ?? null; // warming-paws sprite
           reactUntil = now + 2600;
           busyUntil = now + 2600;
-          t.handled = true;
+          t.nextInteract = now + 10000; // playground: revisits the fire periodically
           say(`${name} warmed up by the 🔥`);
           playSparkle();
           applyDeltas(def.deltas);
@@ -384,7 +450,9 @@ export default function PetCanvas() {
         case 'nest':
           say(`${name} curled up on the ☁️ 💤`);
           busyUntil = now + 1500;
-          t.handled = true;
+          t.nextInteract = now + 15000; // once woken, roam a while before napping again
+          nestToy = t; // sleep ON the pillow + drag them together
+          Matter.Body.setPosition(cat, { x: t.body.position.x, y: feetY() - 21 }); // snap onto it
           applyDeltas(def.deltas);
           bcast(def, t, null, false, `${name} fell asleep`);
           asleep = true;
@@ -395,23 +463,33 @@ export default function PetCanvas() {
           busyUntil = now + 1000;
           reactSprite = trapSheets['🥒'] ?? null; // startled = sneeze face
           reactUntil = now + 700;
-          t.handled = true;
+          t.nextInteract = now + 8000; // playground: revisits the flower periodically
           applyDeltas(def.deltas);
           Matter.Body.setVelocity(cat, { x: facingLeft ? 6 : -6, y: -9 }); // sneeze-jump away
           jumpUntil = now + JUMP_MS;
           playBoing();
           bcast(def, t, null, false, `${name} sneezed!`);
           break;
-        case 'swat':
-          say(`${name} batted the 🧶`);
+        case 'swat': {
+          t.swats = (t.swats ?? 0) + 1;
+          const unravelled = t.swats >= (def.swatsToBreak ?? 3);
+          say(unravelled ? `${name} unravelled the ${t.emoji}!` : `${name} batted the ${t.emoji}`);
           busyUntil = now + 350;
           applyDeltas(def.deltas);
           Matter.Body.setStatic(t.body, false);
-          Matter.Body.setVelocity(t.body, { x: (t.body.position.x < cat.position.x ? -1 : 1) * 9, y: -3 }); // roll it away
-          t.nextInteract = now + 1200; // chase & swat again, endlessly
+          // Bat it away from the cat, but if it's hugging a wall, bat it back
+          // toward open space so it can never get pinned in a corner. Strong
+          // upward pop + high restitution = it bounces across the screen.
+          const nearWall = t.body.position.x < W() * 0.14 || t.body.position.x > W() * 0.86;
+          const dir = nearWall ? Math.sign(W() / 2 - t.body.position.x) : t.body.position.x < cat.position.x ? -1 : 1;
+          Matter.Body.setVelocity(t.body, { x: dir * (9 + Math.random() * 4), y: -(8 + Math.random() * 4) });
+          // Play a few times, then lose interest so it isn't an endless loop
+          // (which would stream position updates forever). Drag it to replay.
+          t.nextInteract = unravelled ? Number.MAX_SAFE_INTEGER : now + 1400;
           playBoing();
           bcast(def, t, null, false, `${name} plays with the yarn`);
           break;
+        }
         case 'hunt': // butterfly
           say(`${name} pounced on the 🦋!`);
           busyUntil = now + 600;
@@ -428,40 +506,100 @@ export default function PetCanvas() {
       wake();
     };
 
+    // A sandbox sticker overlapping the cat's current spot (for drag-drop-onto).
+    const toyUnderCat = () => {
+      const r = catSizeRef.current;
+      return (
+        toys.find(
+          (t) => sandboxDef(t.emoji) && Math.abs(cat.position.x - t.body.position.x) < r * 0.55 && Math.abs(cat.position.y - t.body.position.y) < r * 0.8
+        ) || null
+      );
+    };
+    // Force a sticker's interaction NOW (bypasses proximity / one-shot / cooldown),
+    // e.g. when a user drops the cat right onto it.
+    const forceInteract = (t: Toy) => {
+      if (!sandboxDef(t.emoji)) return;
+      t.handled = false;
+      t.nextInteract = 0;
+      t.swats = 0;
+      Matter.Body.setStatic(cat, false);
+      Matter.Body.setVelocity(cat, { x: 0, y: 0 });
+      Matter.Body.setPosition(cat, { x: t.body.position.x, y: feetY() - 21 });
+      interact(t);
+    };
+
     // ── Pointer ────────────────────────────────────────────────────────────
     const mouse = { x: -1, y: -1 };
     let interactive = false;
     const overCat = (x: number, y: number) => Math.abs(x - cat.position.x) < catSizeRef.current / 2 && Math.abs(y - cat.position.y) < catSizeRef.current / 2;
     const overPolaroid = (x: number, y: number) => polaroidsRef.current.find((p) => Math.abs(x - p.x * W()) < 60 && Math.abs(y - p.y * H()) < 76) || null;
+    // Draggable toys (yarn etc.) — not butterflies, not the one trapping the cat.
+    const overToy = (x: number, y: number) =>
+      toys.find((t) => t.pinId && !t.floats && t.pinId !== trapPinId && Math.abs(x - t.body.position.x) < 24 && Math.abs(y - t.body.position.y) < 24) || null;
     const trackMouse = (e: MouseEvent) => {
       mouse.x = e.clientX;
       mouse.y = e.clientY;
     };
     window.addEventListener('mousemove', trackMouse);
     const hover = window.setInterval(() => {
-      if (dragging) return;
-      const over = mouse.x >= 0 && (overCat(mouse.x, mouse.y) || !!overPolaroid(mouse.x, mouse.y));
+      if (dragging || draggedToy || draggedPolaroid) return;
+      const over = mouse.x >= 0 && (overCat(mouse.x, mouse.y) || !!overPolaroid(mouse.x, mouse.y) || !!overToy(mouse.x, mouse.y));
       if (over !== interactive) {
         interactive = over;
         window.api.setPetInteractive(over);
       }
     }, 300);
 
+    // Free a trapped cat by clicking it: remove the trapping sticker, which
+    // releases the pose on BOTH screens (pin-gone reconcile) regardless of who
+    // is the authority. Returns true if it handled the click.
+    const freeTrapIfClicked = (x: number, y: number): boolean => {
+      if (!trapSprite || !trapPinId || !overCat(x, y)) return false;
+      const p = profileRef.current;
+      const pinId = trapPinId;
+      removePin(pinId).then(() => sendRef.current.sendPinsChanged());
+      if (p) sendRef.current.sendPetReaction({ action: 'release', sprite: null, trap: false, pinId, arriveMs: 0, bubble: '', emoji: '', actorId: p.id });
+      trapSprite = null;
+      trapPinId = null;
+      busyUntil = 0;
+      playMeow();
+      wake();
+      return true;
+    };
+
     const onDown = (e: PointerEvent) => {
       resumeCatAudio();
+      if (freeTrapIfClicked(e.clientX, e.clientY)) return;
       const pol = overPolaroid(e.clientX, e.clientY);
-      if (pol && !overCat(e.clientX, e.clientY)) {
-        draggedPolaroid = pol;
+      const onCat = overCat(e.clientX, e.clientY);
+      if (!onCat) {
+        const toy = overToy(e.clientX, e.clientY);
+        if (toy) {
+          draggedToy = toy;
+          Matter.Body.setStatic(toy.body, true);
+          wake();
+          return;
+        }
+        if (pol) {
+          draggedPolaroid = pol;
+          return;
+        }
         return;
       }
-      if (!overCat(e.clientX, e.clientY)) return;
       dragging = true;
+      flinging = false;
       downAt = { x: e.clientX, y: e.clientY, moved: false };
       Matter.Body.setStatic(cat, true);
       lastPtr = { x: e.clientX, y: e.clientY, t: performance.now() };
       wake();
     };
     const onMove = (e: PointerEvent) => {
+      if (draggedToy) {
+        Matter.Body.setPosition(draggedToy.body, { x: e.clientX, y: e.clientY });
+        Matter.Body.setVelocity(draggedToy.body, { x: 0, y: 0 });
+        broadcastToyMove(draggedToy, false);
+        return;
+      }
       if (draggedPolaroid) {
         draggedPolaroid.x = Math.max(0.03, Math.min(0.97, e.clientX / W()));
         draggedPolaroid.y = Math.max(0.03, Math.min(0.97, e.clientY / H()));
@@ -473,9 +611,32 @@ export default function PetCanvas() {
       if (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) downAt.moved = true;
       ptrVel = { x: ((e.clientX - lastPtr.x) / dt) * 16, y: ((e.clientY - lastPtr.y) / dt) * 16 };
       Matter.Body.setPosition(cat, { x: e.clientX, y: e.clientY });
+      // If the cat was sleeping on a pillow, carry the pillow along so they move
+      // as a pair (dropping them re-nests via the drop-onto-sticker path).
+      if (nestToy && !nestToy.floats) {
+        Matter.Body.setStatic(nestToy.body, true);
+        Matter.Body.setPosition(nestToy.body, { x: e.clientX, y: e.clientY + catSizeRef.current * 0.32 });
+        broadcastToyMove(nestToy, false);
+      }
       lastPtr = { x: e.clientX, y: e.clientY, t: now };
     };
     const onUp = () => {
+      if (draggedToy) {
+        const toy = draggedToy;
+        draggedToy = null;
+        toy.swats = 0; // moving it revives the cat's interest (yarn plays again)
+        toy.nextInteract = 0;
+        toy.userDragged = true; // its resting spot (after it falls) gets persisted once
+        // Let go with GRAVITY: release it dynamic so it falls/bounces to the
+        // ground instead of freezing mid-air. The per-frame toy pass streams the
+        // fall to the partner and rests + persists it once it settles.
+        if (!toy.floats) {
+          Matter.Body.setStatic(toy.body, false);
+          Matter.Body.setVelocity(toy.body, { x: 0, y: 0 });
+        }
+        wake();
+        return;
+      }
       if (draggedPolaroid) {
         const p = profileRef.current;
         if (p) sendRef.current.sendPolaroid({ id: draggedPolaroid.id, x: draggedPolaroid.x, y: draggedPolaroid.y, actorId: p.id });
@@ -494,7 +655,20 @@ export default function PetCanvas() {
           applyDeltas({ happiness: PET_GAIN });
         }
       } else {
-        Matter.Body.setVelocity(cat, { x: Math.max(-25, Math.min(25, ptrVel.x)), y: Math.max(-25, Math.min(25, ptrVel.y)) });
+        // Dropped gently ONTO a sticker? Force that interaction (box→cat-box,
+        // splash→wet, pickle→startled, fire→warm, flower→sniff, pillow→sleep)
+        // instead of flinging. A fast fling still throws the cat free.
+        // Works from either machine — interact() broadcasts the reaction.
+        const speed = Math.hypot(ptrVel.x, ptrVel.y);
+        const dropTarget = speed < 12 ? toyUnderCat() : null;
+        if (dropTarget) {
+          Matter.Body.setVelocity(cat, { x: 0, y: 0 });
+          forceInteract(dropTarget);
+        } else {
+          nestToy = null; // flung off the pillow
+          Matter.Body.setVelocity(cat, { x: Math.max(-25, Math.min(25, ptrVel.x)), y: Math.max(-25, Math.min(25, ptrVel.y)) });
+          flinging = true; // keep control while the fling settles so the partner sees it
+        }
       }
       wake();
     };
@@ -512,7 +686,7 @@ export default function PetCanvas() {
       const p = profileRef.current;
       if (!laserActive && p) {
         sendRef.current.sendLaser({ x: 0, y: 0, active: false, actorId: p.id });
-        if (driverRef.current) laserRef.current = null;
+        laserRef.current = null; // clear our own dot immediately
       }
     });
 
@@ -526,6 +700,19 @@ export default function PetCanvas() {
       const CATS = catSizeRef.current;
 
       if (pinsDirtyRef.current) reconcile();
+
+      // Apply toy transforms streamed from the partner (yarn they batted/dragged).
+      if (toyMoveReqRef.current.length) {
+        for (const req of toyMoveReqRef.current) {
+          const t = toys.find((q) => q.pinId === req.pinId);
+          if (t && t !== draggedToy) {
+            if (!t.floats) Matter.Body.setStatic(t.body, true);
+            Matter.Body.setPosition(t.body, { x: req.x * W(), y: req.y * H() });
+            Matter.Body.setVelocity(t.body, { x: 0, y: 0 });
+          }
+        }
+        toyMoveReqRef.current = [];
+      }
 
       // Persist settled (or floating) local drops so they sync to the partner.
       for (const t of toys) {
@@ -541,55 +728,135 @@ export default function PetCanvas() {
       for (const t of toys)
         if (t.floats) Matter.Body.setPosition(t.body, { x: t.body.position.x, y: feetY() - H() * 0.32 + Math.sin(now / 500 + t.body.position.x) * 10 });
 
-      // Apply an incoming trap from the partner (we're the follower).
+      // Broadcast the motion of any swatted/bounced toy so the partner tracks it;
+      // rest it (static) + persist the spot once it settles. Only the side whose
+      // cat/pointer is moving a toy ever has a non-static one here.
+      for (const t of toys) {
+        if (t.floats || t.body.isStatic || t === draggedToy || !t.pinId) continue;
+        const slow = Math.abs(t.body.velocity.x) < 0.5 && Math.abs(t.body.velocity.y) < 0.5;
+        if (slow && t.body.position.y > feetY() - 40) {
+          Matter.Body.setStatic(t.body, true); // rest on the ground
+          broadcastToyMove(t, true, t.userDragged); // persist the spot only after a deliberate user drag
+          t.userDragged = false;
+        } else broadcastToyMove(t, false);
+      }
+
+      // Apply an incoming trap / release from the partner.
       const treq = trapReqRef.current;
       if (treq) {
         trapReqRef.current = null;
-        trapSprite = trapSheets[treq.emoji] ?? null;
-        trapPinId = treq.pinId ?? null;
-        trapAt = now;
-        wake();
+        if (treq.action === 'release') {
+          if (!treq.pinId || treq.pinId === trapPinId) {
+            trapSprite = null;
+            trapPinId = null;
+            busyUntil = 0;
+            wake();
+          }
+        } else {
+          trapSprite = trapSheets[treq.emoji] ?? null;
+          trapPinId = treq.pinId ?? null;
+          trapPinSeen = false; // wait until we actually see the pin before auto-releasing
+          trapAt = now;
+          wake();
+        }
       }
 
-      // Release a trap once its sticker is gone.
-      if (trapPinId && !toys.some((t) => t.pinId === trapPinId)) {
-        trapSprite = null;
-        trapPinId = null;
-        busyUntil = 0;
-        playMeow();
-        wake();
+      // Release a trap once its sticker is gone — but only after we've confirmed
+      // the pin exists locally, so a reaction that races ahead of pin-reconcile
+      // doesn't clear the pose the instant it's applied (the "pickle" bug).
+      if (trapPinId) {
+        const hasPin = toys.some((t) => t.pinId === trapPinId);
+        if (hasPin) trapPinSeen = true;
+        else if (trapPinSeen) {
+          trapSprite = null;
+          trapPinId = null;
+          busyUntil = 0;
+          playMeow();
+          wake();
+        }
       }
       if (reactSprite && now >= reactUntil) reactSprite = null;
 
+      // Partner tucked the cat onto a pillow — nap too so both sides sleep on it.
+      if (napReqRef.current) {
+        napReqRef.current = false;
+        asleep = true;
+        lastActive = now - IDLE_MS - 1;
+      }
+
+      // Laser: shine our cursor as the dot and stream it to the partner. Only
+      // when a partner is actually present, and throttled to 10/s (NOT 20/s) so
+      // it can't push us past Supabase's rate limit and drop the connection.
       if (laserActive && mouse.x >= 0) {
         const lp = { x: mouse.x / W(), y: mouse.y / H() };
         laserRef.current = lp; // show our own dot too
         const p = profileRef.current;
-        if (p && now - lastBroadcast > 50) sendRef.current.sendLaser({ x: lp.x, y: lp.y, active: true, actorId: p.id });
+        if (p && partnerPresentRef.current && now - lastLaserBroadcast > 100) {
+          lastLaserBroadcast = now;
+          sendRef.current.sendLaser({ x: lp.x, y: lp.y, active: true, actorId: p.id });
+        }
       }
 
+      // ── Authority: who drives the cat this frame? ─────────────────────────
+      // Hands-on (drag/fling) wins for whoever's doing it; otherwise the stable
+      // default driver runs the roaming AI and the other side mirrors it fully.
+      const handsOnRemote = now < remoteHandsOnRef.current;
       const onGround = catBottom() > feetY() - 6;
-      if (now - lastActive > IDLE_MS && !dragging && now > busyUntil && !laserRef.current && !trapSprite) asleep = true;
+      if (flinging && onGround && Math.abs(cat.velocity.x) < 0.7 && Math.abs(cat.velocity.y) < 0.7) flinging = false;
+      const iControl = dragging || flinging || (!handsOnRemote && driver);
+      if (wasControlling && !iControl) controlReleasedAt = now; // just handed back
+      wasControlling = iControl;
+      // Taking the wheel via AI/physics? make sure the body isn't still frozen.
+      if (iControl && !dragging && cat.isStatic) Matter.Body.setStatic(cat, false);
+
+      let followState: PetPositionPayload['state'] | null = null;
+      const freshMirror = mirrorRef.current && mirrorRef.current.at >= controlReleasedAt ? mirrorRef.current : null;
+
+      if (now - lastActive > IDLE_MS && iControl && !dragging && !flinging && now > busyUntil && !laserRef.current && !trapSprite) asleep = true;
 
       if (dragging || trapSprite) {
-        // held or trapped: no AI
-      } else if (!driver && mirrorRef.current) {
-        const m = mirrorRef.current;
+        // held or trapped: no AI, position driven by pointer / frozen pose
+      } else if (!iControl && freshMirror) {
+        // ── Follower: puppet the cat to mirror the partner exactly ──────────
+        const m = freshMirror;
         facingLeft = m.facingLeft;
+        asleep = m.state === 'sleep';
+        followState = m.state;
+        if (cat.isStatic) Matter.Body.setStatic(cat, false);
         Matter.Body.setVelocity(cat, { x: 0, y: 0 });
-        Matter.Body.setPosition(cat, { x: cat.position.x + (m.x - cat.position.x) * 0.25, y: feetY() - 21 });
-      } else if (driver && !asleep && now > busyUntil) {
+        const grabby = m.state === 'drag' || m.state === 'fling' || m.state === 'fall' || m.state === 'jump';
+        const lerp = grabby ? 0.5 : 0.3;
+        // m.x / m.y are normalized (0..1) — map them onto OUR screen size.
+        const tx = m.x * W();
+        const ty = m.y * H();
+        Matter.Body.setPosition(cat, { x: cat.position.x + (tx - cat.position.x) * lerp, y: cat.position.y + (ty - cat.position.y) * lerp });
+      } else if (!iControl) {
+        // No fresh mirror since we released control (or none yet) — freeze in
+        // place instead of snapping back to a stale position while the partner
+        // re-takes the wheel.
+        if (!cat.isStatic) Matter.Body.setStatic(cat, true);
+        Matter.Body.setVelocity(cat, { x: 0, y: 0 });
+      } else if (flinging) {
+        // our own fling settling — let local physics run, we broadcast it below
+      } else if (iControl && !asleep && now > busyUntil) {
+        nestToy = null; // the cat is up and about — no longer napping on the pillow
         const laser = laserRef.current;
         if (laser) {
           const lx = laser.x * W();
           const heightPx = Math.max(0, feetY() - laser.y * H());
           if (onGround) {
-            facingLeft = lx < cat.position.x;
-            Matter.Body.setVelocity(cat, { x: Math.max(-6.5, Math.min(6.5, (lx - cat.position.x) * 0.09)), y: cat.velocity.y });
-            // Leap UP to the laser's height when roughly beneath it.
-            if (Math.abs(lx - cat.position.x) < 55 && heightPx > 45 && now > jumpUntil) {
-              Matter.Body.setVelocity(cat, { x: (lx - cat.position.x) * 0.08, y: -Math.min(27, Math.sqrt(2.2 * heightPx)) });
-              jumpUntil = now + JUMP_MS;
+            const dx = lx - cat.position.x;
+            facingLeft = dx < 0;
+            Matter.Body.setVelocity(cat, { x: Math.max(-7, Math.min(7, dx * 0.09)), y: cat.velocity.y });
+            // Pounce so the ballistic APEX lands exactly on the cursor — height AND
+            // x. No cap: a low cursor = a small hop, a high cursor = a big leap,
+            // tracking the dot pinpoint. (engine gravity y=1.1 → apex = v²/2.2)
+            if (heightPx > 16 && Math.abs(dx) < W() * 0.45 && now > jumpUntil) {
+              const vy = Math.sqrt(2.2 * heightPx); // reach exactly heightPx at apex
+              const tApex = vy / 1.1; // engine steps until the apex
+              const vx = Math.max(-26, Math.min(26, dx / tApex)); // arrive over the dot at apex
+              Matter.Body.setVelocity(cat, { x: vx, y: -vy });
+              jumpUntil = now + 550; // re-pounce quickly so it keeps chasing a moving dot
             }
           }
         } else {
@@ -635,10 +902,31 @@ export default function PetCanvas() {
             }
           }
         }
+      }
+
+      // ── Broadcast our cat whenever WE'RE the one driving it (drag / fling /
+      // AI / asleep). Only while a partner is present, throttled, and only when
+      // something actually changed (plus a 1s heartbeat) to spare the server.
+      if (iControl && !trapSprite && partnerPresentRef.current) {
         const p = profileRef.current;
-        if (p && now - lastBroadcast > POS_MS) {
+        let sendState: PetPositionPayload['state'];
+        if (dragging) sendState = 'drag';
+        else if (flinging) sendState = 'fling';
+        else if (asleep) sendState = 'sleep';
+        else if (catBottom() < feetY() - 12) sendState = 'jump';
+        else if (Math.abs(cat.velocity.x) > 0.6) sendState = 'roam';
+        else sendState = 'idle';
+        const moved = Math.hypot(cat.position.x - lastSentX, cat.position.y - lastSentY) > 2;
+        const changed = sendState !== lastSentState;
+        const heartbeat = now - lastBroadcast > 1000;
+        if (p && now - lastBroadcast > POS_MS && (moved || changed || heartbeat)) {
           lastBroadcast = now;
-          sendRef.current.sendPetPosition({ x: cat.position.x, y: cat.position.y, facingLeft, state: 'roam', actorId: p.id });
+          lastSentX = cat.position.x;
+          lastSentY = cat.position.y;
+          lastSentState = sendState;
+          // Normalized (0..1) so it maps correctly even if the partners' screens
+          // are different resolutions (same reason pins/laser are normalized).
+          sendRef.current.sendPetPosition({ x: cat.position.x / W(), y: cat.position.y / H(), facingLeft, state: sendState, actorId: p.id });
         }
       }
 
@@ -683,8 +971,28 @@ export default function PetCanvas() {
       // Cat (draw so its feet sit on the body's bottom, scaled to catSize).
       const airborne = catBottom() < feetY() - 10 && !dragging;
       const reacting = reactSprite && now < reactUntil;
-      const sheet = trapSprite ? trapSprite : reacting ? reactSprite : asleep ? sheets.sleep : dragging ? sheets.drag : airborne ? sheets.jump : Math.abs(cat.velocity.x) > 0.5 ? sheets.walk : sheets.sit;
-      const cy = catBottom() - CATS / 2;
+      // When we're mirroring the partner, pick the sprite from their motion
+      // state (velocity is puppeted to 0, so it can't be inferred locally).
+      let sheet: Sheet | null;
+      if (trapSprite) sheet = trapSprite;
+      else if (reacting) sheet = reactSprite;
+      else if (asleep) sheet = sheets.sleep;
+      else if (dragging) sheet = sheets.drag;
+      else if (followState)
+        sheet =
+          followState === 'drag'
+            ? sheets.drag
+            : followState === 'jump' || followState === 'fall' || followState === 'fling'
+            ? sheets.jump
+            : followState === 'roam' || followState === 'run'
+            ? sheets.walk
+            : sheets.sit;
+      else sheet = airborne ? sheets.jump : Math.abs(cat.velocity.x) > 0.5 ? sheets.walk : sheets.sit;
+      // Sleeping next to a pillow → lift the sleeping cat so it sits ON the
+      // pillow (drawn just before it) instead of overlapping the floor. Detected
+      // from the nearby pillow toy, so BOTH machines show it (no extra sync).
+      const pillowUnder = asleep && sheet === sheets.sleep ? toys.find((t) => t.emoji === '☁️' && Math.abs(t.body.position.x - cat.position.x) < CATS * 0.6) : null;
+      const cy = catBottom() - CATS / 2 - (pillowUnder ? CATS * 0.16 : 0);
       // Traps pop in then gently bob so the box / wet / startled poses feel alive.
       let scale = 1;
       if (trapSprite) {

@@ -71,10 +71,16 @@ function DockBar({ profileId, partnerId }: { profileId: string; partnerId: strin
   // 📻 Walkie-talkie lives on the always-alive dock so the mic + WebRTC persist
   // even with every popup closed. Signaling rides the couple channel.
   const walkieSignalRef = useRef<(p: any) => void>(() => {});
-  const devices = {
+  const [devices, setDevices] = useState<{ micId?: string; speakerId?: string }>({
     micId: localStorage.getItem('walkie.mic') || undefined,
     speakerId: localStorage.getItem('walkie.speaker') || undefined,
-  };
+  });
+  // Live device switches from the Walkie popup (a separate window) arrive here.
+  useEffect(() => {
+    return window.api.onWalkieDevices((d) =>
+      setDevices({ micId: d.micId || undefined, speakerId: d.speakerId || undefined })
+    );
+  }, []);
   const { sendRtcSignal } = useCoupleChannel(profileId, partnerId, {
     onNoteSent: () => {
       playSound(SOUNDS.NOTIFICATION);

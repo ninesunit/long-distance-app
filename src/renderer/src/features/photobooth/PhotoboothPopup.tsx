@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth/useAuth';
 import { useCoupleChannel } from '../realtime/useCoupleChannel';
 import { useCoupleVideo } from './useCoupleVideo';
+import { fetchPhotos, addPhoto, deletePhoto } from '../../lib/photosStore';
 
 // Heavier vintage grade: warm sepia, faded colours, slight bloom.
 const VINTAGE = 'sepia(0.55) contrast(1.15) saturate(0.85) brightness(1.06) hue-rotate(-8deg)';
@@ -74,14 +75,23 @@ export default function PhotoboothPopup() {
   const [countdown, setCountdown] = useState<number | null>(null);
   const [snap, setSnap] = useState<string | null>(null);
   const [stickers, setStickers] = useState<Placed[]>([]);
-  const [gallery, setGallery] = useState<{ name: string; dataUrl: string }[]>([]);
+  const [gallery, setGallery] = useState<{ id: string; dataUrl: string }[]>([]);
   const [camError, setCamError] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
 
   const videoSignalRef = useRef<(p: any) => void>(() => {});
-  const { sendPolaroid, sendRtcSignal } = useCoupleChannel(profile?.id, profile?.partner_id ?? undefined, {
-    onRtcSignal: (p) => videoSignalRef.current(p),
-  });
+  const snapRef = useRef<() => void>(() => {});
+  const { sendPolaroid, sendRtcSignal, sendPhotoSnap, sendPhotosChanged } = useCoupleChannel(
+    profile?.id,
+    profile?.partner_id ?? undefined,
+    {
+      onRtcSignal: (p) => videoSignalRef.current(p),
+      // Partner hit "Snap" — run the identical countdown so both booths fire together.
+      onPhotoSnap: () => snapRef.current(),
+      // A photo was saved/deleted on the other machine — refresh the shared gallery.
+      onPhotosChanged: () => loadGallery(),
+    }
+  );
   const video = useCoupleVideo(profile?.id, profile?.partner_id ?? undefined, sendRtcSignal);
   useEffect(() => {
     videoSignalRef.current = video.onSignal;
@@ -137,10 +147,16 @@ export default function PhotoboothPopup() {
     }
   }, [mode, coupleMode, video.remoteStream]);
 
-  const loadGallery = () => window.api.listPhotos().then(setGallery);
+  const loadGallery = () => {
+    if (!profile?.partner_id) return;
+    fetchPhotos(profile.id, profile.partner_id).then((rows) =>
+      setGallery(rows.map((r) => ({ id: r.id, dataUrl: r.data_url })))
+    );
+  };
   useEffect(() => {
     loadGallery();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile]);
 
   const toggleCouple = () => {
     if (coupleMode) {
@@ -190,8 +206,10 @@ export default function PhotoboothPopup() {
     setMode('edit');
   };
 
-  const snapWithCountdown = () => {
-    if (countdown !== null || camError) return;
+  // The countdown itself — shared by the local button and a partner's remote
+  // trigger, so both booths flash "3·2·1" and capture together.
+  const runCountdown = () => {
+    if (countdown !== null || camError || !cameraOn || mode !== 'camera') return;
     let n = 3;
     setCountdown(n);
     const iv = window.setInterval(() => {
@@ -202,6 +220,14 @@ export default function PhotoboothPopup() {
         capture();
       } else setCountdown(n);
     }, 800);
+  };
+  snapRef.current = runCountdown;
+
+  // Pressing Snap locally also tells the partner to snap at the same time.
+  const snapWithCountdown = () => {
+    if (countdown !== null || camError || !cameraOn) return;
+    if (profile) sendPhotoSnap({ startAt: Date.now(), actorId: profile.id });
+    runCountdown();
   };
 
   // Bake the base photo + placed stickers into a final JPEG.
@@ -242,9 +268,10 @@ export default function PhotoboothPopup() {
 
   const saveToGallery = async () => {
     const dataUrl = await bake();
-    if (dataUrl) {
-      await window.api.savePhoto(dataUrl);
+    if (dataUrl && profile?.partner_id) {
+      await addPhoto(profile.id, profile.partner_id, dataUrl);
       loadGallery();
+      sendPhotosChanged(); // partner's gallery refreshes too
       setSavedFlash(true);
       window.setTimeout(() => setSavedFlash(false), 1200);
     }
@@ -392,12 +419,13 @@ export default function PhotoboothPopup() {
             ) : (
               <div className="grid grid-cols-3 gap-1.5">
                 {gallery.map((p) => (
-                  <div key={p.name} className="relative group">
+                  <div key={p.id} className="relative group">
                     <img src={p.dataUrl} className="w-full border border-ink" alt="saved" />
                     <button
                       onClick={async () => {
-                        await window.api.deletePhoto(p.name);
+                        await deletePhoto(p.id);
                         loadGallery();
+                        sendPhotosChanged(); // partner's gallery refreshes too
                       }}
                       className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-white border border-ink text-[8px] leading-none opacity-0 group-hover:opacity-100"
                       title="Delete"

@@ -1,6 +1,6 @@
 {
   "name": "long-distance-app",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A cute real-time desktop companion app for couples",
   "main": "dist/main/index.js",
   "author": "Ninesunit",
@@ -10,6 +10,7 @@
     "dev:main": "tsc -p tsconfig.main.json --watch",
     "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:main\" \"npm:dev:electron\"",
     "dev:electron": "wait-on tcp:5173 dist/main/index.js && electron .",
+    "dev:second": "wait-on tcp:5173 dist/main/index.js && electron . --user-data-dir=.dev-user-b",
     "build:renderer": "vite build",
     "build:main": "tsc -p tsconfig.main.json",
     "build": "npm run build:renderer && npm run build:main",

@@ -34,6 +34,9 @@ export function useWalkie(
   const senderRef = useRef<RTCRtpSender | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
+  // The remote stream we've already wired into the audio graph, so a repeated
+  // ontrack (renegotiation) doesn't stack a second graph on top (echo/garble).
+  const wiredStreamRef = useRef<MediaStream | null>(null);
 
   const makingOfferRef = useRef(false);
   const ignoreOfferRef = useRef(false);
@@ -41,11 +44,36 @@ export function useWalkie(
   const politeRef = useRef(false);
   politeRef.current = !!userId && !!partnerId ? userId > partnerId : false;
 
+  // Keep the latest device selection in a ref so callbacks always see it.
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
+
+  // Route the chosen output device onto the audible <audio> sink.
+  const applySink = useCallback(() => {
+    const el = audioElRef.current;
+    const speakerId = devicesRef.current.speakerId;
+    if (el && speakerId && (el as any).setSinkId) (el as any).setSinkId(speakerId).catch(() => {});
+  }, []);
+
+  // Web Audio can start suspended; nudge it (and the sink element) back to life.
+  const resumeAudio = useCallback(() => {
+    const ctx = ctxRef.current;
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    audioElRef.current?.play().catch(() => {});
+  }, []);
+
   const applyLoFi = useCallback(
     (stream: MediaStream) => {
+      // Same stream as before → just make sure it's audible + on the right device.
+      if (wiredStreamRef.current === stream && ctxRef.current) {
+        resumeAudio();
+        applySink();
+        return;
+      }
       const ctx = ctxRef.current ?? new AudioContext();
       ctxRef.current = ctx;
-      if (ctx.state === 'suspended') ctx.resume();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+
       const src = ctx.createMediaStreamSource(stream);
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
@@ -59,23 +87,27 @@ export function useWalkie(
       shaper.oversample = '2x';
       const gain = ctx.createGain();
       gain.gain.value = 1.0;
+      // Feed the processed audio into a MediaStream we can play through an
+      // <audio> element — that's the ONLY path that honours setSinkId (output
+      // device) AND is reliably audible. (Connecting to ctx.destination ignores
+      // the device choice and can stay silent on the pure-listener side.)
+      const dest = ctx.createMediaStreamDestination();
       src.connect(hp);
       hp.connect(bp);
       bp.connect(shaper);
       shaper.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(dest);
 
-      // A muted <audio> sink keeps the remote MediaStream flowing in Chromium
-      // (Web Audio alone sometimes stalls it). Output routing via setSinkId.
       const el = audioElRef.current ?? new Audio();
       audioElRef.current = el;
-      el.srcObject = stream;
-      el.muted = true;
+      el.srcObject = dest.stream;
+      el.muted = false;
       el.autoplay = true;
       el.play().catch(() => {});
-      if (devices.speakerId && (el as any).setSinkId) (el as any).setSinkId(devices.speakerId).catch(() => {});
+      applySink();
+      wiredStreamRef.current = stream;
     },
-    [devices.speakerId]
+    [applySink, resumeAudio]
   );
 
   const teardown = useCallback(() => {
@@ -84,6 +116,7 @@ export function useWalkie(
     micRef.current?.getTracks().forEach((t) => t.stop());
     micRef.current = null;
     senderRef.current = null;
+    wiredStreamRef.current = null;
     setConnected(false);
     setReceiving(false);
     setTransmitting(false);
@@ -108,12 +141,24 @@ export function useWalkie(
     };
     pc.ontrack = ({ streams }) => {
       applyLoFi(streams[0]);
+      resumeAudio();
       setReceiving(true);
     };
     pc.onconnectionstatechange = () => setConnected(pc.connectionState === 'connected');
+    // Recover from a dropped/failed connection without needing an app restart —
+    // this is the usual "suddenly can't hear each other" culprit on flaky Wi-Fi.
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed') {
+        try {
+          pc.restartIce();
+        } catch {
+          /* ignore */
+        }
+      }
+    };
     pcRef.current = pc;
     return pc;
-  }, [userId, sendSignal, applyLoFi]);
+  }, [userId, sendSignal, applyLoFi, resumeAudio]);
 
   // Incoming signaling — feed this from the couple channel's onRtcSignal.
   const onSignal = useCallback(
@@ -149,20 +194,23 @@ export function useWalkie(
 
   const startTransmit = useCallback(async () => {
     try {
+      resumeAudio();
       const pc = ensurePc();
       if (!micRef.current) {
+        const micId = devicesRef.current.micId;
         micRef.current = await navigator.mediaDevices.getUserMedia({
-          audio: devices.micId ? { deviceId: { exact: devices.micId } } : true,
+          audio: micId ? { deviceId: { exact: micId } } : true,
         });
       }
       const track = micRef.current.getAudioTracks()[0];
       if (!senderRef.current) senderRef.current = pc.addTrack(track, micRef.current); // triggers negotiation once
+      else await senderRef.current.replaceTrack(track);
       track.enabled = true;
       setTransmitting(true);
     } catch {
       setTransmitting(false);
     }
-  }, [ensurePc, devices.micId]);
+  }, [ensurePc, resumeAudio]);
 
   const stopTransmit = useCallback(() => {
     const track = micRef.current?.getAudioTracks()[0];
@@ -174,6 +222,48 @@ export function useWalkie(
     if (transmitting) stopTransmit();
     else startTransmit();
   }, [transmitting, startTransmit, stopTransmit]);
+
+  // ── Hot-swap the OUTPUT device live (no restart): re-point the sink. ────────
+  useEffect(() => {
+    applySink();
+  }, [devices.speakerId, applySink]);
+
+  // ── Hot-swap the INPUT device live: re-acquire the mic + replace the track
+  // that's already on the peer connection, so a device change takes effect at
+  // once instead of requiring an app restart. ────────────────────────────────
+  useEffect(() => {
+    const swap = async () => {
+      if (!micRef.current) return; // nothing captured yet — next transmit picks it up
+      const wasEnabled = micRef.current.getAudioTracks()[0]?.enabled ?? false;
+      try {
+        const micId = devicesRef.current.micId;
+        const next = await navigator.mediaDevices.getUserMedia({
+          audio: micId ? { deviceId: { exact: micId } } : true,
+        });
+        micRef.current.getTracks().forEach((t) => t.stop());
+        micRef.current = next;
+        const track = next.getAudioTracks()[0];
+        track.enabled = wasEnabled;
+        if (senderRef.current) await senderRef.current.replaceTrack(track);
+      } catch {
+        /* keep the old mic if the new one can't be opened */
+      }
+    };
+    swap();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devices.micId]);
+
+  // Resume audio on the first user gesture anywhere (covers a pure listener who
+  // never presses talk but still needs their AudioContext running).
+  useEffect(() => {
+    const onGesture = () => resumeAudio();
+    window.addEventListener('pointerdown', onGesture);
+    window.addEventListener('keydown', onGesture);
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+  }, [resumeAudio]);
 
   useEffect(() => () => teardown(), [teardown]);
 

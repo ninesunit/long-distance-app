@@ -16,6 +16,8 @@ import type {
   RtcSignalPayload,
   PolaroidPayload,
   GameSignal,
+  ToyTransformPayload,
+  PhotoSnapPayload,
 } from '../../../../shared/types';
 
 function getCoupleChannelName(userId: string, partnerId: string): string {
@@ -41,6 +43,9 @@ interface Handlers {
   onPartnerOnline?: () => void;
   onPinsChanged?: () => void;
   onMusicLibraryChanged?: () => void;
+  onToyTransform?: (payload: ToyTransformPayload) => void;
+  onPhotoSnap?: (payload: PhotoSnapPayload) => void;
+  onPhotosChanged?: () => void;
 }
 
 export function useCoupleChannel(
@@ -147,6 +152,15 @@ export function useCoupleChannel(
       .on('broadcast', { event: 'music_library' }, () => {
         handlersRef.current.onMusicLibraryChanged?.();
       })
+      .on('broadcast', { event: 'toy_transform' }, ({ payload }) => {
+        handlersRef.current.onToyTransform?.(payload as ToyTransformPayload);
+      })
+      .on('broadcast', { event: 'photo_snap' }, ({ payload }) => {
+        handlersRef.current.onPhotoSnap?.(payload as PhotoSnapPayload);
+      })
+      .on('broadcast', { event: 'photos_changed' }, () => {
+        handlersRef.current.onPhotosChanged?.();
+      })
       .subscribe((status) => {
         setConnected(status === 'SUBSCRIBED');
         if (status === 'SUBSCRIBED' && options?.trackPresence) {
@@ -229,6 +243,18 @@ export function useCoupleChannel(
     channelRef.current?.send({ type: 'broadcast', event: 'music_library', payload: {} });
   }, []);
 
+  const sendToyTransform = useCallback((payload: ToyTransformPayload) => {
+    channelRef.current?.send({ type: 'broadcast', event: 'toy_transform', payload });
+  }, []);
+
+  const sendPhotoSnap = useCallback((payload: PhotoSnapPayload) => {
+    channelRef.current?.send({ type: 'broadcast', event: 'photo_snap', payload });
+  }, []);
+
+  const sendPhotosChanged = useCallback(() => {
+    channelRef.current?.send({ type: 'broadcast', event: 'photos_changed', payload: {} });
+  }, []);
+
   return {
     connected,
     partnerPresent,
@@ -248,5 +274,8 @@ export function useCoupleChannel(
     sendGameSignal,
     sendPinsChanged,
     sendMusicLibraryChanged,
+    sendToyTransform,
+    sendPhotoSnap,
+    sendPhotosChanged,
   };
 }

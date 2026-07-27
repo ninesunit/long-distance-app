@@ -112,6 +112,16 @@ const api = {
   listPhotos: (): Promise<{ name: string; dataUrl: string }[]> => ipcRenderer.invoke('gallery:list'),
   deletePhoto: (name: string): Promise<boolean> => ipcRenderer.invoke('gallery:delete', name),
 
+  // --- Walkie audio device selection (Walkie window → always-alive dock) ---
+  setWalkieDevices: (d: { micId?: string; speakerId?: string }) => ipcRenderer.send('walkie:devices-changed', d),
+  onWalkieDevices: (callback: (d: { micId?: string; speakerId?: string }) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, d: { micId?: string; speakerId?: string }) => callback(d);
+    ipcRenderer.on('walkie:devices-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('walkie:devices-changed', listener);
+    };
+  },
+
   // --- Global hotkey (laser prank) ---
   onLaserToggle: (callback: () => void) => {
     const listener = () => callback();
