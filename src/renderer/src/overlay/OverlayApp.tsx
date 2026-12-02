@@ -84,6 +84,7 @@ export default function OverlayApp() {
       },
     });
     engine.current = e;
+    (window as any).__ldEngine = e; // for tests and debugging
     ld.screen().then((s: ScreenInfo) => e.setScreen(s));
     const offScreen = ld.onScreen((s: ScreenInfo) => e.setScreen(s));
     const offLaser = ld.onLaserCursor((p: { x: number; y: number }) => e.laserCursor(p));

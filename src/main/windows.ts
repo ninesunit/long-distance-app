@@ -179,7 +179,7 @@ export function createHub(): BrowserWindow {
     skipTaskbar: false,
     title: 'Long Distance',
     backgroundColor: '#00000000',
-    icon: path.join(app.getAppPath(), 'build', 'icon.ico'),
+    icon: app.isPackaged ? undefined : path.join(app.getAppPath(), 'build', 'icon.ico'),
     webPreferences: baseWebPrefs(),
   });
   win.loadURL(rendererUrl('hub.html'));

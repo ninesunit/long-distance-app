@@ -130,6 +130,43 @@ async function launch(profile) {
     await ovB.screenshot({ path: path.join(shots, 'b_overlay.png') });
     ok('overlays render', true);
 
+    // ---- cat hand-off: the follower grabs and throws the cat ----
+    const auth = async (w) => w.evaluate(() => window.__ldEngine.authority);
+    const aAuth = await auth(ovA);
+    const bAuth = await auth(ovB);
+    ok('exactly one computer runs the cat', aAuth !== bAuth, `A=${aAuth} B=${bAuth}`);
+    const [leader, follower, fName] = aAuth ? [ovA, ovB, 'B'] : [ovB, ovA, 'A'];
+    const box = await follower.evaluate(() => {
+      const e = window.__ldEngine;
+      return { x: e.catScreen.x, top: e.catScreen.top, ground: e.catScreen.ground };
+    });
+    const cx = box.x, cy = (box.top + box.ground) / 2;
+    await follower.mouse.move(cx, cy);
+    await follower.mouse.down();
+    for (let i = 1; i <= 10; i++) await follower.mouse.move(cx + i * 8, cy - i * 30);
+    await wait(150);
+    ok(`${fName} (follower) takes control while holding the cat`, await auth(follower));
+    const leaderSeesLift = await leader.evaluate(() => window.__ldEngine['view'].y);
+    ok('the other screen sees the cat lifted', leaderSeesLift > 50, `height ${Math.round(leaderSeesLift)}px`);
+    await follower.mouse.move(cx + 140, cy - 330);
+    await follower.mouse.up();
+    await until(async () => (await leader.evaluate(() => window.__ldEngine.authority)) === true, 8000, 'authority returns');
+    ok('control returns to the leader after the cat lands', true);
+    await wait(600);
+    const xs = await Promise.all([ovA, ovB].map((w) => w.evaluate(() => window.__ldEngine['view'].x / window.innerWidth)));
+    ok('cat position agrees on both screens', Math.abs(xs[0] - xs[1]) < 0.05, xs.map((x) => x.toFixed(3)).join(' vs '));
+
+    // ---- laser: partner's dot makes the cat chase ----
+    await follower.evaluate((by) => {
+      let i = 0;
+      const t = setInterval(() => {
+        window.ld.live({ t: 'laser', on: true, x: 0.85, y: 0.9, by });
+        if (++i > 40) clearInterval(t);
+      }, 40);
+    }, 'x');
+    await until(async () => (await leader.evaluate(() => window.__ldEngine.sim.mode)) === 'chase', 4000, 'chase');
+    ok('cat chases the partner\'s laser dot', true);
+
     // ---- music state is shared ----
     await hubA.evaluate(() => window.ld.put('couple', 'player', { songId: null, playing: false, pos: 12, at: Date.now(), by: 'x' }));
     await until(async () => (await hubB.evaluate(() => window.ld.get('couple', 'player')))?.data.pos === 12, 6000, 'player');
