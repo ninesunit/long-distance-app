@@ -20,7 +20,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
     "test": "vitest run",
     "art": "python3 scripts/art/build_sprites.py",
-    "e2e": "node scripts/e2e.cjs"
+    "e2e": "node scripts/e2e.cjs",
+    "dist:linux": "npm run build && node scripts/win/build-on-linux.cjs"
   },
   "build": {
     "appId": "com.filaz.longdistanceapp",
@@ -73,8 +74,10 @@
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3",
     "framer-motion": "^11.3.0",
+    "pe-library": "^1.0.1",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
+    "resedit": "^2.0.3",
     "typescript": "^5.5.0",
     "vite": "^5.3.0",
     "vitest": "^2.0.0",
