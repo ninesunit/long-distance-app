@@ -13,6 +13,18 @@ import { DEFAULT_PREFS } from '@shared/types';
 
 export const ld: LdApi = (window as any).ld;
 
+// Log uncaught renderer errors so blank-window bugs can be traced afterwards.
+window.addEventListener('error', (e) => {
+  try {
+    ld.logError(location.pathname, `${e.message} ${e.error?.stack ?? ''} (${e.filename}:${e.lineno})`);
+  } catch {}
+});
+window.addEventListener('unhandledrejection', (e) => {
+  try {
+    ld.logError(location.pathname, `unhandled: ${(e.reason as any)?.stack ?? e.reason}`);
+  } catch {}
+});
+
 export const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 6);
 

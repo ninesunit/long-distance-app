@@ -17,7 +17,7 @@ const KIND_JSON = 1;
 const KIND_BIN = 2;
 const MAX_FRAME = 16 * 1024 * 1024;
 const PING_MS = 2000;
-const DEAD_MS = 7000;
+const DEAD_MS = 6000;
 
 export interface PeerHello {
   v: number;
@@ -28,6 +28,7 @@ export interface PeerHello {
   host?: string;
   name?: string;
   version?: string;
+  boot?: string; // random per app start: a new value means the partner restarted
 }
 
 export interface LinkConfig {
@@ -38,6 +39,7 @@ export interface LinkConfig {
   host?: string; // our tailnet hostname, told to the partner
   version?: string;
   partnerId: string | null; // null while waiting for the first pairing handshake
+  boot?: string;
 }
 
 export type Dialer = () => Promise<net.Socket | null>;
@@ -72,6 +74,7 @@ class Session extends EventEmitter {
       host: c.host,
       name: c.name,
       version: c.version,
+      boot: c.boot,
     });
     // Handshake must complete promptly.
     setTimeout(() => {
@@ -212,6 +215,7 @@ export class Link extends EventEmitter {
 
   constructor(private cfg: LinkConfig) {
     super();
+    if (!this.cfg.boot) this.cfg.boot = crypto.randomBytes(6).toString('hex');
   }
 
   updateConfig(patch: Partial<LinkConfig>) {
@@ -310,8 +314,8 @@ export class Link extends EventEmitter {
         this.session = null;
         this.setState(this.dialer ? 'connecting' : 'idle');
         this.emit('down', reason);
-        this.backoff = 1000;
-        this.scheduleDial(300);
+        this.backoff = 600;
+        this.scheduleDial(150);
       }
     });
   }
@@ -322,7 +326,11 @@ export class Link extends EventEmitter {
     if (cur && cur.ready && !cur.closed) {
       // Two live connections (both sides dialled). Keep the one started by the
       // lower device id; if the same side started both, the newer one wins.
-      const keepNew = s.initiator === cur.initiator || s.initiator < cur.initiator;
+      // If the partner restarted (new boot id) or the old connection has gone
+      // quiet, the old one is dead: always take the new one straight away.
+      const restarted = !!s.hello?.boot && s.hello.boot !== cur.hello?.boot;
+      const stale = Date.now() - cur.lastRx > PING_MS * 1.6;
+      const keepNew = restarted || stale || s.initiator === cur.initiator || s.initiator < cur.initiator;
       if (!keepNew) {
         s.close('duplicate');
         return;

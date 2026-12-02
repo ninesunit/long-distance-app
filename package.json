@@ -1,7 +1,7 @@
 {
   "name": "long-distance-app",
-  "version": "1.0.0",
-  "description": "A cozy pixel desktop companion for couples. Peer-to-peer, no servers, no limits.",
+  "version": "1.1.0",
+  "description": "A cozy pixel desktop cat for one or two. Peer-to-peer, no servers, no limits.",
   "main": "dist/main/main/index.js",
   "author": "Ninesunit",
   "license": "MIT",
@@ -50,18 +50,25 @@
       "oneClick": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "runAfterFinish": true
+      "runAfterFinish": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "shortcutName": "Long Distance"
     },
     "publish": {
       "provider": "github",
       "owner": "ninesunit",
       "repo": "long-distance-app",
       "releaseType": "release"
-    }
+    },
+    "asarUnpack": [
+      "node_modules/koffi/**"
+    ]
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "koffi": "^2.16.4"
   },
   "devDependencies": {
     "@fontsource/nunito": "^5.3.0",
@@ -75,6 +82,7 @@
     "electron-builder": "^24.13.3",
     "framer-motion": "^11.3.0",
     "pe-library": "^1.0.1",
+    "playwright": "^1.65.2",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "resedit": "^2.0.3",

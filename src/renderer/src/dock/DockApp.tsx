@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform, type MotionValue } from 'framer-motion';
 import {
   ld,
@@ -24,7 +24,7 @@ import type { Answer, HubPage, Note, Person, PlayerState, RoomState } from '@sha
 const NAV: { id: HubPage; icon: string; label: string }[] = [
   { id: 'cat', icon: 'cat', label: 'Cat' },
   { id: 'letters', icon: 'letter', label: 'Letters' },
-  { id: 'music', icon: 'music', label: 'Music and lamp' },
+  { id: 'music', icon: 'music', label: 'Music' },
   { id: 'photos', icon: 'camera', label: 'Photobooth' },
   { id: 'doodle', icon: 'doodle', label: 'Doodle together' },
   { id: 'daily', icon: 'daily', label: 'Daily question' },
@@ -54,6 +54,11 @@ export default function DockApp() {
   const [partnerHold, setPartnerHold] = useState(false);
   const [pulse, setPulse] = useState(0);
   const [visible, setVisible] = useState(false);
+  const [mini, setMini] = useState<boolean | null>(null);
+  const [closing, setClosing] = useState(false);
+  const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
+  const [tOrigin, setTOrigin] = useState('50% 50%');
+  const barRef = useRef<HTMLDivElement>(null);
   const player = useRef<Player | null>(null);
   const walkie = useRef<Walkie | null>(null);
   const mouseX = useMotionValue(Infinity);
@@ -72,6 +77,7 @@ export default function DockApp() {
     });
     const offBlob = ld.onBlob(() => player.current?.setState(playerRec?.data ?? null));
     setTimeout(() => setVisible(true), 300);
+    ld.dockState().then((s) => setMini(s.mini));
     return () => {
       offBin();
       offBlob();
@@ -87,7 +93,34 @@ export default function DockApp() {
   useEffect(() => {
     applyVolumes();
     player.current?.applyVolume();
+    walkie.current?.setVolume(prefs.volume);
   }, [prefs]);
+
+  // ---- collapse to a small floating icon, and grow back out of it ---------------------
+  const collapse = () => {
+    if (closing) return;
+    setTOrigin('50% 60%');
+    setClosing(true);
+    setMenu(false);
+    play('close');
+    window.setTimeout(async () => {
+      await ld.dockMini(true);
+      setMini(true);
+      setClosing(false);
+      setOrigin(null);
+    }, 240);
+  };
+  const expand = async () => {
+    play('open');
+    const r = await ld.dockMini(false);
+    setOrigin({ x: r.ix, y: r.iy });
+    setMini(false);
+  };
+  useLayoutEffect(() => {
+    if (mini !== false || !origin || !barRef.current) return;
+    const r = barRef.current.getBoundingClientRect();
+    setTOrigin(`${Math.round(origin.x - r.left)}px ${Math.round(origin.y - r.top)}px`);
+  }, [mini, origin]);
 
   useBus((m) => {
     if (m.t === 'player') player.current?.command(m.cmd, m.arg);
@@ -193,21 +226,39 @@ export default function DockApp() {
   const partnerName = id?.partnerName ?? 'Partner';
   const presence = !id?.partnerId ? 'solo' : connected ? 'on' : 'off';
 
+  if (mini === null) return <div className="dock-root" />;
+
+  if (mini)
+    return (
+      <div className="dock-root mini">
+        <MiniDock
+          unread={unread}
+          presence={presence}
+          talking={walkieRx || partnerTalking}
+          pulse={pulse}
+          partnerName={partnerName}
+          onOpen={expand}
+        />
+      </div>
+    );
+
   return (
     <div className="dock-root">
       <motion.div
+        ref={barRef}
         className="dock-bar"
         data-hit
+        style={{ transformOrigin: tOrigin }}
         onMouseMove={(e) => mouseX.set(e.clientX)}
         onMouseLeave={() => mouseX.set(Infinity)}
-        initial={{ y: 90, opacity: 0 }}
-        animate={visible ? { y: 0, opacity: 1 } : {}}
-        transition={{ type: 'spring', stiffness: 220, damping: 22 }}
+        initial={origin ? { scale: 0.12, opacity: 0 } : { y: 90, opacity: 0 }}
+        animate={closing ? { scale: 0.12, opacity: 0, y: 0 } : visible || origin ? { y: 0, scale: 1, opacity: 1 } : {}}
+        transition={closing ? { duration: 0.22, ease: [0.5, 0, 0.75, 0] } : { type: 'spring', stiffness: 300, damping: 24 }}
       >
         <Grip />
         <motion.button
           className={`dock-partner ${presence}`}
-          onClick={() => bus({ t: 'open', page: 'home' })}
+          onClick={() => bus({ t: 'open', page: presence === 'solo' ? 'settings' : 'home', arg: presence === 'solo' ? 'pair' : undefined })}
           whileHover={{ y: -3 }}
           whileTap={{ scale: 0.94 }}
           title={presence === 'solo' ? 'Not paired yet' : presence === 'on' ? `${partnerName} is here` : `${partnerName} is away`}
@@ -217,7 +268,7 @@ export default function DockApp() {
           {partner?.data.status && presence !== 'solo' && <span className="dock-partner-status">{statusLabel(partner.data.status)}</span>}
         </motion.button>
         <div className="dock-sep" />
-        {NAV.map((n) => (
+        {(presence === 'solo' ? NAV.filter((n) => n.id !== 'letters' && n.id !== 'daily') : NAV).map((n) => (
           <DockIcon
             key={n.id}
             mouseX={mouseX}
@@ -232,6 +283,7 @@ export default function DockApp() {
         <div className="dock-sep" />
 
         {/* heart */}
+        {presence !== 'solo' && (
         <div className="dock-heart-wrap">
           <motion.button
             className={`dock-heart ${holding ? 'holding' : ''} ${partnerHold ? 'partner-hold' : ''}`}
@@ -288,7 +340,10 @@ export default function DockApp() {
           </AnimatePresence>
         </div>
 
+        )}
+
         {/* walkie */}
+        {presence !== 'solo' && (
         <motion.button
           className={`dock-walkie ${walkieTx ? 'tx' : ''} ${walkieRx || partnerTalking ? 'rx' : ''}`}
           data-sfx="none"
@@ -313,6 +368,7 @@ export default function DockApp() {
             )}
           </AnimatePresence>
         </motion.button>
+        )}
 
         {/* laser */}
         <motion.button
@@ -327,6 +383,11 @@ export default function DockApp() {
 
         <div className="dock-sep" />
         <DockIcon mouseX={mouseX} icon="settings" label="Settings" onClick={() => bus({ t: 'open', page: 'settings' })} />
+        <motion.button className="dock-collapse" onClick={collapse} whileHover={{ scale: 1.12 }} whileTap={{ scale: 0.88 }} title="Shrink the dock to a small icon">
+          <svg viewBox="0 0 12 12">
+            <path d="M3 4.5l3 3 3-3" />
+          </svg>
+        </motion.button>
       </motion.div>
 
       <AnimatePresence>
@@ -351,33 +412,86 @@ function statusLabel(s: string) {
 }
 
 function Grip() {
-  const drag = useRef<{ x: number; y: number } | null>(null);
   return (
     <div
       className="dock-grip"
       title="Drag to move"
       onPointerDown={(e) => {
+        if (e.button !== 0) return;
         (e.target as HTMLElement).setPointerCapture(e.pointerId);
-        drag.current = { x: e.screenX, y: e.screenY };
+        ld.dockDragStart();
       }}
-      onPointerMove={(e) => {
-        if (!drag.current) return;
-        const dx = e.screenX - drag.current.x;
-        const dy = e.screenY - drag.current.y;
-        if (dx || dy) {
-          ld.dockMove(dx, dy);
-          drag.current = { x: e.screenX, y: e.screenY };
-        }
-      }}
-      onPointerUp={() => {
-        drag.current = null;
-        ld.dockMoved();
-      }}
+      onPointerUp={() => ld.dockDragEnd()}
+      onPointerCancel={() => ld.dockDragEnd()}
     >
       <i />
       <i />
       <i />
     </div>
+  );
+}
+
+/** The dock folded into a small round icon you can drag anywhere. Click to open. */
+function MiniDock(props: { unread: number; presence: string; talking: boolean; pulse: number; partnerName: string; onOpen: () => void }) {
+  const down = useRef(false);
+  const [pressed, setPressed] = useState(false);
+  return (
+    <motion.button
+      className={`dock-mini ${props.presence}`}
+      data-hit
+      data-sfx="none"
+      initial={{ scale: 0.3, opacity: 0, rotate: -25 }}
+      animate={{ scale: pressed ? 0.92 : 1, opacity: 1, rotate: 0 }}
+      transition={{ type: 'spring', stiffness: 420, damping: 18 }}
+      whileHover={{ scale: 1.08 }}
+      title={props.presence === 'solo' ? 'Long Distance' : props.presence === 'on' ? `${props.partnerName} is here. Click to open the dock` : 'Click to open the dock, drag to move'}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        down.current = true;
+        setPressed(true);
+        ld.dockDragStart();
+      }}
+      onPointerUp={async () => {
+        if (!down.current) return;
+        down.current = false;
+        setPressed(false);
+        const r = await ld.dockDragEnd();
+        if (r.moved < 5) props.onOpen();
+        else play('pop');
+      }}
+      onPointerCancel={() => {
+        down.current = false;
+        setPressed(false);
+        ld.dockDragEnd();
+      }}
+    >
+      <motion.span className="dock-mini-ring" key={props.pulse} initial={{ scale: 0.8, opacity: props.pulse ? 0.9 : 0 }} animate={{ scale: 1.6, opacity: 0 }} transition={{ duration: 0.9 }} />
+      <motion.img
+        className="px dock-mini-icon"
+        src="./icons/app.png"
+        draggable={false}
+        animate={{ y: [0, -2, 0] }}
+        transition={{ repeat: Infinity, duration: 2.6, ease: 'easeInOut' }}
+      />
+      {props.presence !== 'solo' && <span className={`dock-mini-dot ${props.presence === 'on' ? 'on' : ''}`} />}
+      <AnimatePresence>
+        {props.unread > 0 && (
+          <motion.span className="dock-badge" initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }} transition={{ type: 'spring', stiffness: 600, damping: 15 }}>
+            {props.unread}
+          </motion.span>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {props.talking && (
+          <motion.span className="dock-waves mini" initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
+            <i />
+            <i />
+            <i />
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </motion.button>
   );
 }
 

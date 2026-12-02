@@ -64,6 +64,8 @@ export class Walkie {
   private capNode: AudioWorkletNode | null = null;
   private playCtx: AudioContext | null = null;
   private playNode: AudioWorkletNode | null = null;
+  private playReady: Promise<void> | null = null;
+  private outGain: GainNode | null = null;
   private rxTimer: number | null = null;
   tx = false;
   rx = false;
@@ -89,10 +91,17 @@ export class Walkie {
       if (!this.tx) return this.cleanupCapture();
       const ctx = new AudioContext();
       this.capCtx = ctx;
+      if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
       await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([CAPTURE], { type: 'text/javascript' })));
+      if (!this.tx) return this.cleanupCapture();
       const src = ctx.createMediaStreamSource(this.stream);
       const node = new AudioWorkletNode(ctx, 'ld-cap');
       this.capNode = node;
+      // Chromium only runs nodes that lead to the speakers, so route the
+      // capture node into a silent gain. Without this nothing is ever sent.
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      node.connect(mute).connect(ctx.destination);
       const ratio = ctx.sampleRate / RATE;
       node.port.onmessage = (e) => {
         const f = e.data as Float32Array;
@@ -141,8 +150,21 @@ export class Walkie {
     this.capCtx = null;
   }
 
-  private async ensurePlayer() {
-    if (this.playNode) return;
+  private ensurePlayer(): Promise<void> {
+    // One player for the whole session: chunks that arrive while it is still
+    // loading wait for it instead of each building their own.
+    if (!this.playReady) this.playReady = this.buildPlayer().catch((e) => {
+      this.playReady = null;
+      throw e;
+    });
+    return this.playReady;
+  }
+
+  setVolume(v: number) {
+    if (this.outGain) this.outGain.gain.value = 1.6 * v;
+  }
+
+  private async buildPlayer() {
     const ctx = new AudioContext({ sampleRate: RATE });
     this.playCtx = ctx;
     const prefs = getPrefs();
@@ -163,17 +185,25 @@ export class Walkie {
     const shaper = ctx.createWaveShaper();
     shaper.curve = curve(5);
     const g = ctx.createGain();
-    g.gain.value = 1.4 * prefs.volume;
+    g.gain.value = 1.6 * prefs.volume;
+    this.outGain = g;
     node.connect(hp).connect(bp).connect(shaper).connect(lp).connect(g).connect(ctx.destination);
     this.playNode = node;
   }
 
   async receive(bytes: Uint8Array) {
-    await this.ensurePlayer();
+    // Copy out of the IPC buffer right away (it may be reused while we wait).
+    const n = Math.floor(bytes.byteLength / 2);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, n * 2);
+    const f = new Float32Array(n);
+    for (let i = 0; i < n; i++) f[i] = view.getInt16(i * 2, true) / 32768;
+    try {
+      await this.ensurePlayer();
+    } catch (e) {
+      console.warn('walkie player failed', e);
+      return;
+    }
     if (this.playCtx?.state === 'suspended') this.playCtx.resume().catch(() => {});
-    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
-    const f = new Float32Array(pcm.length);
-    for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
     this.playNode!.port.postMessage(f, [f.buffer]);
     if (!this.rx) {
       this.rx = true;

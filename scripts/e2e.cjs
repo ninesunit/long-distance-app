@@ -29,7 +29,7 @@ async function until(fn, ms = 20000, label = 'condition') {
 
 async function launch(profile) {
   // fresh profile each run
-  const dir = path.join(os.homedir(), '.config', `Long Distance (${profile})`);
+  const dir = path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), `Long Distance (${profile})`);
   fs.rmSync(dir, { recursive: true, force: true });
   const app = await _electron.launch({
     executablePath: exe,
@@ -171,6 +171,68 @@ async function launch(profile) {
     await hubA.evaluate(() => window.ld.put('couple', 'player', { songId: null, playing: false, pos: 12, at: Date.now(), by: 'x' }));
     await until(async () => (await hubB.evaluate(() => window.ld.get('couple', 'player')))?.data.pos === 12, 6000, 'player');
     ok('shared music state syncs', true);
+
+    // ---- board games are saved and synced (not live-only) ----
+    await hubA.evaluate(
+      ([a, b]) =>
+        window.ld.put('couple', 'game', { game: 'ttt', board: [0, 0, 0, 0, 1, 0, 0, 0, 0], turn: 2, n: 1, p1: a, p2: b, winner: 0, line: [], last: 4, at: Date.now(), by: a }),
+      [idA.deviceId, idB.deviceId]
+    );
+    for (const label of ['Open our little world', 'Continue in the background']) {
+      const b = hubB.locator(`button:has-text("${label}")`);
+      if (await b.count()) await b.first().click().catch(() => {});
+    }
+    await hubB.click('.nav-item:has-text("Games")');
+    await hubB.waitForSelector('.board.ttt .cell:not([disabled])', { timeout: 8000 });
+    await hubB.click('.board.ttt .cell >> nth=0');
+    await until(async () => (await hubA.evaluate(() => window.ld.get('couple', 'game')))?.data.n === 2, 6000, 'game move');
+    const g = (await hubA.evaluate(() => window.ld.get('couple', 'game'))).data;
+    ok('a game move made on one computer is saved on the other', g.board[0] === 2 && g.turn === 1);
+
+    // ---- the cat climbs onto a window and falls when it goes away ----
+    const ovL = leader;
+    // let the partner's laser from the earlier check run out and the cat settle
+    await until(async () => (await ovL.evaluate(() => !window.__ldEngine.laserTarget() && !['chase', 'jump', 'land'].includes(window.__ldEngine.sim.mode))), 8000, 'laser over');
+    const stopInject = await ovL.evaluateHandle(() => {
+      const e = window.__ldEngine;
+      const ground = e.groundY;
+      // Ignore the real window feed while the fake window is up: on a machine
+      // whose windows are all maximized it keeps reporting "no ledges".
+      const real = e.setDesk.bind(e);
+      e.setDesk = () => {};
+      const put = () => real({ ledges: [{ id: 'e2e-win', x0: 300, x1: 1300, y: ground - 320, front: true }], idle: 0, t: Date.now() });
+      put();
+      const t = setInterval(put, 100);
+      e.sim.goClimb(e.ledgeViews().find((l) => l.id === 'e2e-win'));
+      return () => {
+        clearInterval(t);
+        e.setDesk = real;
+      };
+    });
+    await until(async () => (await ovL.evaluate(() => window.__ldEngine.sim.perch)) === 'e2e-win', 15000, 'perch').catch(async (err) => {
+      console.log('  cat state:', JSON.stringify(await ovL.evaluate(() => ({ mode: window.__ldEngine.sim.mode, abs: window.__ldEngine.sim.abs, x: window.__ldEngine.sim.x }))));
+      throw err;
+    });
+    const h = await ovL.evaluate(() => Math.round(window.__ldEngine.sim.abs));
+    ok('the cat jumps up onto a window edge', h > 250, `${h}px up`);
+    await ovL.evaluate((stop) => {
+      stop();
+      window.__ldEngine.setDesk({ ledges: [], idle: 0, t: Date.now() });
+    }, stopInject);
+    await until(async () => (await ovL.evaluate(() => window.__ldEngine.sim.perch === null && window.__ldEngine.sim.abs < 1)), 6000, 'fall');
+    ok('the cat falls back down when the window goes away', true);
+
+    // ---- dock folds into a small icon and opens again ----
+    const dockA = await A.win('dock.html');
+    await dockA.waitForSelector('.dock-collapse', { timeout: 8000 });
+    await dockA.click('.dock-collapse');
+    await dockA.waitForSelector('.dock-mini', { timeout: 5000 });
+    await until(async () => (await dockA.evaluate(() => window.innerWidth)) < 120, 4000, 'mini window');
+    ok('dock folds into a small icon', true, `${await dockA.evaluate(() => window.innerWidth)}px wide`);
+    await dockA.click('.dock-mini');
+    await dockA.waitForSelector('.dock-bar', { timeout: 5000 });
+    await until(async () => (await dockA.evaluate(() => window.innerWidth)) > 600, 4000, 'full window');
+    ok('dock opens again from the icon', true);
 
     // ---- reconnect after the partner quits and comes back ----
     await B.app.close();

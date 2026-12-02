@@ -6,6 +6,7 @@ import { Icon } from '../ui/kit';
 import { todayKey } from '../lib/time';
 import type { Answer, HubPage, Note, Person } from '@shared/types';
 import Onboarding from './Onboarding';
+import ErrorBoundary from '../ui/ErrorBoundary';
 import Home from './pages/Home';
 
 const pages: Record<Exclude<HubPage, 'home'>, React.LazyExoticComponent<(p: { arg?: any; go: (p: HubPage, arg?: any) => void }) => JSX.Element>> = {
@@ -25,7 +26,7 @@ const NAV: { id: HubPage; icon: string; label: string }[] = [
   { id: 'home', icon: 'home', label: 'Home' },
   { id: 'cat', icon: 'cat', label: 'Our cat' },
   { id: 'letters', icon: 'letter', label: 'Letters' },
-  { id: 'music', icon: 'music', label: 'Music and lamp' },
+  { id: 'music', icon: 'music', label: 'Music' },
   { id: 'photos', icon: 'camera', label: 'Photobooth' },
   { id: 'doodle', icon: 'doodle', label: 'Doodle' },
   { id: 'daily', icon: 'daily', label: 'Daily question' },
@@ -87,6 +88,10 @@ export default function HubApp() {
     return { letters: unread, daily } as Partial<Record<HubPage, number>>;
   }, [notes, answers, me]);
 
+  // Solo: no partner yet. Pages that only make sense with two people step aside.
+  const solo = !!id && !id.partnerId;
+  const nav = solo ? NAV.filter((n) => n.id !== 'letters' && n.id !== 'daily') : NAV;
+
   const needsOnboarding = onboarded === false || (onboarded && id && !id.name);
   const connected = status?.link === 'connected';
   const Page = page === 'home' ? null : pages[page];
@@ -108,7 +113,7 @@ export default function HubApp() {
         {id?.partnerId && (
           <motion.button className={`conn-pill ${connected ? 'on' : ''}`} onClick={() => go('settings')} layout>
             <span className={`dot ${connected ? 'on' : status?.link === 'connecting' ? 'wait' : ''}`} />
-            {connected ? `Connected to ${id.partnerName ?? 'partner'}` : status?.link === 'connecting' ? `Looking for ${id.partnerName ?? 'partner'}...` : 'Offline'}
+            {connected ? `Connected to ${id.partnerName ?? 'partner'}` : status?.link === 'connecting' ? `Waiting for ${id.partnerName ?? 'partner'}` : 'Offline'}
             {connected && status?.rtt ? <span className="faint">{status.rtt} ms</span> : null}
           </motion.button>
         )}
@@ -132,7 +137,7 @@ export default function HubApp() {
       ) : (
         <div className="hub-body">
           <nav className="sidebar">
-            {NAV.map((n, i) => (
+            {nav.map((n, i) => (
               <motion.button
                 key={n.id}
                 className={`nav-item ${page === n.id ? 'on' : ''}`}
@@ -158,6 +163,15 @@ export default function HubApp() {
               </motion.button>
             ))}
             <div className="spacer" />
+            {solo && (
+              <motion.button className="nav-pair" onClick={() => go('settings', 'pair')} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+                <Icon name="heart" size={18} />
+                <span>
+                  <b>Pair with your person</b>
+                  <span className="faint">Share the cat, letters and more</span>
+                </span>
+              </motion.button>
+            )}
             <motion.button className={`nav-item ${page === 'settings' ? 'on' : ''}`} onClick={() => go('settings')} whileHover={{ x: 3 }}>
               {page === 'settings' && <motion.span layoutId="nav-pill" className="nav-pill" />}
               <span className="nav-icon">
@@ -174,20 +188,22 @@ export default function HubApp() {
             </div>
           </nav>
           <main className="content">
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={page}
-                className="page"
-                initial={{ opacity: 0, y: 18, filter: 'blur(4px)' }}
-                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, y: -10, filter: 'blur(3px)', transition: { duration: 0.14 } }}
-                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-              >
+            {/* Enter-only transition: an exit animation that never finishes (for
+                example when a page is opened from the dock mid-transition) used
+                to leave the content area empty. */}
+            <motion.div
+              key={page}
+              className="page"
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+            >
+              <ErrorBoundary where={`page:${page}`} resetKey={page}>
                 <Suspense fallback={<div className="page-loading" />}>
                   {Page ? <Page arg={arg} go={go} /> : <Home go={go} />}
                 </Suspense>
-              </motion.div>
-            </AnimatePresence>
+              </ErrorBoundary>
+            </motion.div>
           </main>
         </div>
       )}

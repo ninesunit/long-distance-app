@@ -18,15 +18,18 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
   const [joinOpen, setJoinOpen] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [version, setVersion] = useState('');
-  const [upd, setUpd] = useState<{ state: string; info?: any }>({ state: 'idle' });
+  const [upd, setUpd] = useState<{ state: string; version?: string; percent?: number; message?: string }>({ state: 'idle' });
   const importRef = useRef<HTMLDivElement>(null);
+  const pairRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => setName(id?.name ?? ''), [id?.name]);
   useEffect(() => {
     ld.version().then(setVersion);
     navigator.mediaDevices?.enumerateDevices().then(setDevices).catch(() => {});
-    const off = ld.onUpdate((k: string, p: any) => setUpd({ state: k, info: p }));
+    ld.updateState().then((s: any) => s && setUpd(s));
+    const off = ld.onUpdateState((s: any) => setUpd(s));
     if (arg === 'import') setTimeout(() => importRef.current?.scrollIntoView({ behavior: 'smooth' }), 300);
+    if (arg === 'pair') setTimeout(() => pairRef.current?.scrollIntoView({ behavior: 'smooth' }), 300);
     return off;
   }, []);
 
@@ -57,7 +60,17 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
         </form>
       </motion.section>
 
+      <div ref={pairRef} />
       <motion.section className="card set-section" variants={rise}>
+        {!id?.partnerId && !st?.paired && (
+          <div className="pair-hint">
+            <Icon name="heart" size={22} />
+            <div className="grow">
+              <b>Using Long Distance on your own</b>
+              <div className="muted small">Your cat lives on your desktop either way. Pair with your person any time to share it, plus letters, music, games and the walkie-talkie. One of you creates an invite code (needs a free Tailscale key, or use Same Wi-Fi), the other joins with it.</div>
+            </div>
+          </div>
+        )}
         <div className="row">
           <h3>Connection</h3>
           <div className="spacer" />
@@ -177,6 +190,10 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
           <b className="set-val">{Math.round(prefs.catSize * 100)}%</b>
         </div>
         <div className="set-row">
+          <span>Climb on app windows</span>
+          <Toggle on={prefs.climbWindows} onChange={(v) => setPrefs({ climbWindows: v })} />
+        </div>
+        <div className="set-row">
           <span>Show the dock</span>
           <button className="btn sm" onClick={() => ld.toggleDock()}>
             Show or hide
@@ -210,34 +227,34 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
         <h3>Updates</h3>
         <div className="row">
           <span className="grow muted small">
-            {upd.state === 'available'
-              ? `Version ${upd.info?.version} is available.`
-              : upd.state === 'progress'
-                ? `Downloading ${upd.info?.percent ?? 0}%`
-                : upd.state === 'downloaded'
-                  ? 'Ready to install.'
+            {upd.state === 'downloading'
+              ? `Downloading version ${upd.version ?? ''}... ${upd.percent ?? 0}%`
+              : upd.state === 'ready'
+                ? `Version ${upd.version} is ready. It installs by itself the next time you step away, or restart now.`
+                : upd.state === 'checking'
+                  ? 'Checking for updates...'
                   : upd.state === 'none'
-                    ? 'You have the latest version.'
+                    ? `You have the latest version (${version}).`
                     : upd.state === 'error'
-                      ? `Could not check: ${upd.info?.message ?? ''}`
+                      ? `Could not check right now. ${upd.message ? '(' + upd.message.slice(0, 80) + ')' : ''}`
                       : `Installed version ${version}.`}
           </span>
-          {upd.state === 'available' && (
-            <button className="btn sm primary" onClick={() => ld.downloadUpdate()}>
-              Download
-            </button>
-          )}
-          {upd.state === 'downloaded' && (
+          {upd.state === 'ready' && (
             <button className="btn sm primary" onClick={() => ld.installUpdate()}>
               Restart and update
             </button>
           )}
-          {!['available', 'downloaded', 'progress'].includes(upd.state) && (
+          {!['downloading', 'ready', 'checking'].includes(upd.state) && (
             <button className="btn sm" onClick={() => ld.checkUpdate().then((r: any) => r.state === 'dev' && setUpd({ state: 'none' }))}>
-              Check for updates
+              Check now
             </button>
           )}
         </div>
+        <div className="set-row">
+          <span>Install updates automatically</span>
+          <Toggle on={prefs.autoUpdate} onChange={(v) => setPrefs({ autoUpdate: v })} />
+        </div>
+        <div className="faint small">Updates keep your pairing, cat, letters and photos. Nothing needs setting up again.</div>
         <div className="row">
           <div className="spacer" />
           <button className="btn sm ghost danger-text" onClick={() => ld.quit()}>

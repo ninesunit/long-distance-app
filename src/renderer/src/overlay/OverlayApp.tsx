@@ -17,7 +17,7 @@ import {
 } from '../lib/api';
 import { play, applyVolumes } from '../lib/sfx';
 import { iconPath } from '../lib/sprites';
-import type { Note, PetData, Photo, PlayerState, Rec, RoomState, Toy, LiveMsg } from '@shared/types';
+import type { GameRec, Note, PetData, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
 
 interface ToastItem {
   id: number;
@@ -61,7 +61,6 @@ export default function OverlayApp() {
   const pet = useRecord<PetData>('pet', 'main');
   const { recs: toys } = useCollection<Toy>('toys');
   const player = useRecord<PlayerState>('couple', 'player');
-  const room = useRecord<RoomState>('couple', 'room');
   const interactive = useRef(false);
   const partnerName = id?.partnerName || 'Your partner';
 
@@ -88,18 +87,33 @@ export default function OverlayApp() {
     ld.screen().then((s: ScreenInfo) => e.setScreen(s));
     const offScreen = ld.onScreen((s: ScreenInfo) => e.setScreen(s));
     const offLaser = ld.onLaserCursor((p: { x: number; y: number }) => e.laserCursor(p));
+    ld.desk().then((d: any) => d && e.setDesk(d));
+    const offDesk = ld.onDesk((d: any) => e.setDesk(d));
+    // Greet only real arrivals: a connection that blips for a few seconds is not news.
+    let downAt = 0;
+    let greetTimer: number | null = null;
     const offPartner = ld.onPartner((on: boolean) => {
-      if (on) {
+      if (!on) {
+        downAt = Date.now();
+        setPartnerHold(false);
+        return;
+      }
+      const wasAwayLong = !downAt || Date.now() - downAt > 20_000;
+      if (!wasAwayLong) return;
+      if (greetTimer) clearTimeout(greetTimer);
+      greetTimer = window.setTimeout(() => {
         e.partnerCame();
         play('wake');
         const name = getIdentity()?.partnerName || 'Your partner';
         toast({ title: `${name} is here`, body: 'You are connected again.', icon: 'heart' });
-      }
+      }, 600);
     });
     return () => {
       offScreen();
       offLaser();
+      offDesk();
       offPartner();
+      if (greetTimer) clearTimeout(greetTimer);
       e.destroy();
     };
   }, []);
@@ -124,8 +138,8 @@ export default function OverlayApp() {
     if (engine.current) engine.current.musicOn = !!player?.data.playing;
   }, [player?.data.playing]);
   useEffect(() => {
-    if (engine.current) engine.current.lamp = room?.data.lamp ?? 0;
-  }, [room?.data.lamp]);
+    if (engine.current) engine.current.climb = prefs.climbWindows !== false;
+  }, [prefs.climbWindows]);
 
   // The solo cat needs a pet record even before pairing.
   useEffect(() => {
@@ -186,6 +200,8 @@ export default function OverlayApp() {
     }
     if (m.t === 'show-polaroid') showPolaroid(m.photoId, getIdentity()?.deviceId ?? '');
     if (m.t === 'spawn-toy') spawnToy(m.kind);
+    if (m.t === 'update-ready')
+      toast({ title: `Long Distance ${m.version} is ready`, body: 'It installs by itself next time you step away. Your pairing stays as it is.', icon: 'star', page: 'settings' });
   });
 
   useEffect(() => {
@@ -230,6 +246,20 @@ export default function OverlayApp() {
       if (rec.col === 'doodles' && fresh(rec.data.at)) {
         toast({ title: `${name} saved a doodle`, icon: 'doodle', page: 'doodle' });
       }
+      if (rec.col === 'couple' && rec.id === 'game' && fresh(rec.data.at)) {
+        const g = rec.data as GameRec;
+        const mine = g.p1 === me ? 1 : g.p2 === me ? 2 : 0;
+        const label = g.game === 'c4' ? 'Four in a row' : 'Tic-tac-toe';
+        if (mine && g.n === 0) {
+          toast({ title: `${name} wants to play ${label}`, body: 'Click to join the game.', icon: 'games', page: 'games' });
+          play('notify');
+        } else if (mine && g.winner) {
+          toast({ title: g.winner === 3 ? `${label}: it's a draw` : g.winner === mine ? `You won ${label}` : `${name} won ${label}`, icon: 'games', page: 'games' });
+        } else if (mine && g.turn === mine) {
+          toast({ title: `Your move in ${label}`, body: `${name} just played.`, icon: 'games', page: 'games' });
+          play('notify');
+        }
+      }
     });
   }, []);
 
@@ -241,7 +271,7 @@ export default function OverlayApp() {
       const item: Polaroid = { id: photoId + Date.now(), url: blobUrl(p.blob), x, rot: (Math.random() - 0.5) * 16, by };
       setPolaroids((l) => [...l.slice(-2), item]);
       play('whoosh');
-      setTimeout(() => setPolaroids((l) => l.filter((q) => q.id !== item.id)), 25000);
+      setTimeout(() => setPolaroids((l) => l.filter((q) => q.id !== item.id)), 8000);
     };
     if (rec) go(rec.data);
     else ld.get('photos', photoId).then((r: Rec<Photo> | null) => r && go(r.data));
@@ -399,11 +429,14 @@ export default function OverlayApp() {
             data-hit
             className="ov-polaroid"
             style={{ left: p.x }}
-            onClick={() => open('photos')}
+            onClick={() => {
+              setPolaroids((l) => l.filter((q) => q.id !== p.id));
+              open('photos');
+            }}
             initial={{ top: -320, rotate: p.rot - 30, opacity: 0 }}
             animate={{ top: window.innerHeight - 330, rotate: p.rot, opacity: 1 }}
-            exit={{ opacity: 0, scale: 0.8, rotate: p.rot + 10 }}
-            transition={{ type: 'spring', stiffness: 60, damping: 11 }}
+            exit={{ opacity: 0, y: -40, scale: 0.85, rotate: p.rot + 12, transition: { duration: 0.45, ease: 'easeIn' } }}
+            transition={{ type: 'spring', stiffness: 70, damping: 12 }}
             whileHover={{ scale: 1.06, rotate: 0 }}
           >
             <img src={p.url} />

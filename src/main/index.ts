@@ -5,7 +5,9 @@ import { SettingsStore } from './settings';
 import { Core } from './core/core';
 import { sidecarBinary } from './core/net';
 import { registerIpc } from './ipc';
-import { createDock, createOverlay, openHub, setRendererBase, broadcast } from './windows';
+import { createDock, createOverlay, openHub, setRendererBase, broadcast, getOverlay, getDock, allWindows } from './windows';
+import { Desk } from './desk';
+import { setDesk, logError } from './ipc';
 import { createTray } from './tray';
 import { applyHotkeys, unregisterHotkeys } from './hotkeys';
 import { initAutoUpdater } from './updater';
@@ -27,6 +29,9 @@ let core: Core | null = null;
 export function launchPath() {
   return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
 }
+
+// Taskbar grouping and icon: must match the installer's app id.
+app.setAppUserModelId('com.filaz.longdistanceapp');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -51,9 +56,9 @@ if (!app.requestSingleInstanceLock()) {
       return net.fetch(pathToFileURL(core!.blobs.pathOf(id)).toString());
     });
 
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
-      cb(permission === 'media' || permission === 'clipboard-sanitized-write' || permission === 'clipboard-read');
-    });
+    const allowed = new Set(['media', 'clipboard-sanitized-write', 'clipboard-read', 'speaker-selection']);
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allowed.has(permission)));
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
 
     if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.data.prefs.launchAtLogin, path: launchPath() });
 
@@ -64,7 +69,32 @@ if (!app.requestSingleInstanceLock()) {
     createDock(settings.data.prefs.dock);
     createTray(app.isPackaged ? path.join(__dirname, '..', '..', 'renderer') : rendererDir);
     applyHotkeys(settings.data.prefs);
-    initAutoUpdater();
+    initAutoUpdater(() => settings.data.prefs);
+
+    // Tell the overlay where app windows are so the cat can climb on them.
+    const desk = new Desk(
+      (d) => {
+        setDesk(d);
+        const o = getOverlay();
+        if (o && !o.isDestroyed()) o.webContents.send('desk', d);
+      },
+      () => [getOverlay(), getDock()].filter((w): w is Electron.BrowserWindow => !!w && !w.isDestroyed())
+    );
+    desk.start();
+    app.on('will-quit', () => desk.stop());
+
+    // Keep a record of renderer errors (pages going blank, etc).
+    app.on('web-contents-created', (_e, wc) => {
+      wc.on('console-message', (_ev, level, message, line, source) => {
+        if (level >= 3) logError('console', `${message} (${source}:${line})`);
+      });
+      wc.on('render-process-gone', (_ev, d) => logError('crash', JSON.stringify(d)));
+    });
+    for (const w of allWindows()) {
+      w.webContents.on('console-message', (_ev, level, message, line, source) => {
+        if (level >= 3) logError('console', `${message} (${source}:${line})`);
+      });
+    }
 
     // First run, or not paired yet: open the welcome flow.
     if (!settings.data.onboarded || !settings.data.couple) openHub('home');

@@ -130,6 +130,28 @@ describe('Link + Sync', () => {
     expect(b.link.connected).toBe(false);
   });
 
+  it('accepts a restarted partner at once, even while the old connection still looks alive', async () => {
+    const { a, b, pa, pb } = await makePair();
+    a.link.setDialer(tcpDialer('127.0.0.1', pb));
+    await until(() => a.link.connected && b.link.connected);
+    // The partner's app restarts without the old socket closing (crash, sleep,
+    // Wi-Fi drop). Before, the new connection was refused as a "duplicate"
+    // until the dead one timed out several seconds later.
+    const dir = tmp();
+    const store2 = new DocStore(path.join(dir, 'data'), 'bbbb');
+    const b2 = new Link({ deviceId: 'bbbb', coupleId: (a.link.config as any).coupleId, secret: (a.link.config as any).secret, name: 'bbbb', partnerId: 'aaaa' });
+    const sync2 = new Sync(b2, store2, new BlobStore(path.join(dir, 'blobs')));
+    nodes.push({ store: store2, blobs: new BlobStore(path.join(dir, 'blobs2')), link: b2, sync: sync2 });
+    await b2.listen(0);
+    const t0 = Date.now();
+    b2.setDialer(tcpDialer('127.0.0.1', pa));
+    await until(() => b2.connected, 3000);
+    expect(Date.now() - t0).toBeLessThan(2500);
+    a.store.put('notes', 'after-restart', { text: 'hi again' });
+    await until(() => !!store2.get('notes', 'after-restart'));
+    void b;
+  });
+
   it('reconnects after the connection drops and catches up', async () => {
     const { a, b, pb } = await makePair();
     a.link.setDialer(tcpDialer('127.0.0.1', pb));

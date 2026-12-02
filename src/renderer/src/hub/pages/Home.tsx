@@ -230,6 +230,7 @@ export default function Home({ go }: { go: (p: HubPage, arg?: any) => void }) {
           </div>
         </motion.section>
 
+        {id?.partnerId && (
         <motion.section className="card home-card clickable" variants={rise} onClick={() => go('letters', latest?.id)} whileHover={{ y: -3 }}>
           <div className="card-kicker">
             <Icon name="letter" size={18} /> Latest letter
@@ -246,7 +247,9 @@ export default function Home({ go }: { go: (p: HubPage, arg?: any) => void }) {
             <div className="muted">No letters yet. Write the first one.</div>
           )}
         </motion.section>
+        )}
 
+        {id?.partnerId ? (
         <motion.section className="card home-card clickable" variants={rise} onClick={() => go('daily')} whileHover={{ y: -3 }}>
           <div className="card-kicker">
             <Icon name="daily" size={18} /> Today's question
@@ -257,6 +260,15 @@ export default function Home({ go }: { go: (p: HubPage, arg?: any) => void }) {
             <span className={`chip ${theirAnswer ? 'mint' : ''}`}>{theirAnswer ? `${partnerName} answered` : `${partnerName} hasn't yet`}</span>
           </div>
         </motion.section>
+        ) : (
+        <motion.section className="card home-card clickable solo-pair" variants={rise} onClick={() => go('settings', 'pair')} whileHover={{ y: -3 }}>
+          <div className="card-kicker">
+            <Icon name="heart" size={18} /> Better together
+          </div>
+          <h3 className="home-q">Pair with your person</h3>
+          <div className="muted small">Share one cat between two desktops, plus letters, a daily question, live games, music in sync and a walkie-talkie.</div>
+        </motion.section>
+        )}
 
         <motion.section className="card home-card clickable" variants={rise} onClick={() => go('music')} whileHover={{ y: -3 }}>
           <div className="card-kicker">

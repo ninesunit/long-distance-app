@@ -1437,8 +1437,8 @@ svg.ctl.white {
 }
 .cell {
   position: relative;
-  width: 54px;
-  height: 54px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   border: 3px solid var(--ink);
   background: var(--panel);
@@ -1446,8 +1446,8 @@ svg.ctl.white {
   overflow: visible;
 }
 .board.ttt .cell {
-  width: 96px;
-  height: 96px;
+  width: 82px;
+  height: 82px;
   border-radius: 16px;
   display: grid;
   place-items: center;
@@ -1552,4 +1552,47 @@ kbd.recording {
   .letters-body {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---- 1.1 additions -------------------------------------------------------------- */
+.np-vol {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 64px;
+  max-width: 150px;
+  margin-left: 6px;
+  color: var(--ink-50);
+}
+.np-vol .ctl {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.np-vol > :last-child {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.pair-hint {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--pink-2, #ffe8f1);
+  border: 2px dashed rgba(224, 82, 120, 0.35);
+}
+.page-error {
+  margin: 40px auto;
+  max-width: 360px;
+  text-align: center;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
+.cell.last .token {
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.9));
 }

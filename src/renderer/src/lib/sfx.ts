@@ -35,8 +35,8 @@ export function audio(): AudioContext {
 export function applyVolumes() {
   if (!ctx) return;
   const p = getPrefs();
-  master.gain.setTargetAtTime(p.volume, ctx.currentTime, 0.05);
-  sfxBus.gain.setTargetAtTime(p.sfx, ctx.currentTime, 0.05);
+  master.gain.setTargetAtTime(p.volume * p.volume, ctx.currentTime, 0.05);
+  sfxBus.gain.setTargetAtTime(p.sfx * p.sfx * 1.3, ctx.currentTime, 0.05);
 }
 
 export function sfxOut(): AudioNode {

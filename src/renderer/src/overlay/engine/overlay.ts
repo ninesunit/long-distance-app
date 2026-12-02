@@ -8,7 +8,7 @@ import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef } from '../../lib/spri
 import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
 import { play } from '../../lib/sfx';
-import { PetSim, type ToyView } from './sim';
+import { PetSim, type ToyView, type LedgeView, type CursorView } from './sim';
 import { Particles } from './fx';
 
 export interface ScreenInfo {
@@ -30,6 +30,17 @@ interface ToyDisplay {
   removing: number; // >0 when animating out
 }
 
+export interface DeskInfo {
+  ledges: { id: string; x0: number; x1: number; y: number; front: boolean }[];
+  idle: number;
+  t: number;
+}
+
+/** Sprite pixels are drawn this many times larger off-screen, then scaled down smoothly. */
+const SUPER = 4;
+/** Base cat scale (screen px per sprite px) at 100% size. */
+const BASE_SCALE = 1.4;
+
 export interface EngineCallbacks {
   toast: (t: { title: string; body?: string; icon?: string; page?: string }) => void;
   catHover: (info: { x: number; y: number; name: string } | null) => void;
@@ -50,6 +61,9 @@ export class OverlayEngine {
     scale: devicePixelRatio,
   };
   catSize = 1;
+  climb = true;
+  private desk: DeskInfo = { ledges: [], idle: 0, t: Date.now() };
+  private cursor: { x: number; y: number; t: number; speed: number; movedAt: number } | null = null;
   me = '';
   partnerId: string | null = null;
   connected = false;
@@ -69,8 +83,6 @@ export class OverlayEngine {
   private laserTrail: { x: number; y: number; t: number }[] = [];
   private lastLaserSend = 0;
   musicOn = false;
-  lamp = 0;
-  private lampShown = 0;
   myHold = false;
   partnerHold = false;
   private togetherT = 0;
@@ -90,12 +102,16 @@ export class OverlayEngine {
   constructor(private canvas: HTMLCanvasElement, private cb: EngineCallbacks) {
     this.ctx = canvas.getContext('2d')!;
     this.offCtx = this.off.getContext('2d')!;
-    this.off.width = 96;
-    this.off.height = 80;
+    this.off.width = 96 * SUPER;
+    this.off.height = 80 * SUPER;
     this.sim = new PetSim({
       width: () => this.W,
       scale: () => this.S,
+      groundH: () => this.groundY,
       toys: () => this.toyViews(),
+      ledges: () => (this.climb ? this.ledgeViews() : []),
+      cursor: () => this.cursorView(),
+      userIdle: () => this.desk.idle + (Date.now() - this.desk.t) / 1000 * (this.desk.idle > 1 ? 1 : 0),
       laser: () => this.laserTarget(),
       needs: () => this.needs,
       musicOn: () => this.musicOn,
@@ -129,7 +145,63 @@ export class OverlayEngine {
     return wa.y + wa.height - b.y;
   }
   get S() {
-    return 2 * this.catSize;
+    return BASE_SCALE * this.catSize;
+  }
+
+  setDesk(d: DeskInfo) {
+    this.desk = { ...d, t: Date.now() };
+  }
+
+  /** Visible window top edges as heights above the taskbar. */
+  ledgeViews(): LedgeView[] {
+    const out: LedgeView[] = [];
+    const min = 70 * this.S;
+    for (const l of this.desk.ledges) {
+      const h = this.groundY - l.y;
+      if (h < min || l.y < 30) continue;
+      out.push({ id: l.id, x0: l.x0, x1: l.x1, h, front: l.front });
+    }
+    return out;
+  }
+
+  private cursorView(): CursorView | null {
+    const c = this.cursor;
+    if (!c || performance.now() - c.t > 30_000) return null;
+    return { x: c.x, h: this.groundY - c.y, speed: c.speed, still: (performance.now() - c.movedAt) / 1000 };
+  }
+
+  private trackCursor(x: number, y: number) {
+    const now = performance.now();
+    const c = this.cursor;
+    if (!c) {
+      this.cursor = { x, y, t: now, speed: 0, movedAt: now };
+      return;
+    }
+    const dt = Math.max(0.001, (now - c.t) / 1000);
+    const v = Math.hypot(x - c.x, y - c.y) / dt;
+    c.speed = c.speed * 0.7 + Math.min(v, 6000) * 0.3;
+    if (Math.abs(x - c.x) + Math.abs(y - c.y) > 1) c.movedAt = now;
+    c.x = x;
+    c.y = y;
+    c.t = now;
+  }
+
+  /** Where a partner's perched cat should stand on this screen. */
+  private mapHeight(s: PetSnap): { h: number; ledge: string | null } {
+    const G = this.groundY;
+    if (s.perch && s.yh != null) {
+      const want = s.yh * G;
+      const x = s.x * this.W;
+      let best: LedgeView | null = null;
+      for (const l of this.climb ? this.ledgeViews() : []) {
+        if (x < l.x0 - 10 || x > l.x1 + 10) continue;
+        if (!best || Math.abs(l.h - want) < Math.abs(best.h - want)) best = l;
+      }
+      // No window under the cat on this screen: it naps on the taskbar instead.
+      return best ? { h: best.h, ledge: best.id } : { h: 0, ledge: null };
+    }
+    if (s.yh != null && s.yh * G > 40 * this.S) return { h: s.yh * G, ledge: null };
+    return { h: s.y * this.S, ledge: null };
   }
 
   setScreen(s: ScreenInfo) {
@@ -387,6 +459,7 @@ export class OverlayEngine {
 
   /** Returns true if the overlay should capture the mouse at this point. */
   pointerMove(x: number, y: number): boolean {
+    this.trackCursor(x, y);
     if (this.drag) {
       const d = this.drag;
       const now = performance.now();
@@ -432,7 +505,10 @@ export class OverlayEngine {
   }
 
   private startCatDrag() {
-    if (!this.authority && this.snap) this.sim.adopt(this.snap, this.W);
+    if (!this.authority && this.snap) {
+      const m = this.mapHeight(this.snap);
+      this.sim.adopt(this.snap, this.W, m.h, m.ledge);
+    }
     this.grabber = this.me;
     if (this.connected) sendLive({ t: 'pet-grab', on: true, by: this.me });
     this.sim.grab();
@@ -497,8 +573,16 @@ export class OverlayEngine {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     const auth = this.authority;
-    if (auth && !this.wasAuthority && this.snap) this.sim.adopt(this.snap, this.W);
+    if (auth && !this.wasAuthority && this.snap) {
+      const m = this.mapHeight(this.snap);
+      this.sim.adopt(this.snap, this.W, m.h, m.ledge);
+    }
     this.wasAuthority = auth;
+    // A partner who vanished mid-grab or mid-hug must not leave the cat stuck.
+    if (!this.connected) {
+      if (this.grabber && this.grabber !== this.me) this.grabber = null;
+      this.partnerHold = false;
+    }
 
     // release the grab once the thrown cat has settled
     if (this.grabber === this.me && !this.drag && this.sim.mode !== 'held' && this.sim.mode !== 'fall' && this.sim.mode !== 'land') {
@@ -511,8 +595,8 @@ export class OverlayEngine {
       s = this.sim.update(dt);
       this.snap = s;
       this.view.x = s.x * this.W;
-      this.view.y = s.y * this.S;
-      const moving = ['walk', 'run', 'jump', 'fall', 'held', 'chase', 'play', 'startled', 'land', 'dance', 'greet'].includes(this.sim.mode);
+      this.view.y = this.sim.abs;
+      const moving = ['walk', 'run', 'jump', 'fall', 'held', 'chase', 'play', 'startled', 'land', 'dance', 'greet', 'zoomies', 'stalk', 'crouch'].includes(this.sim.mode);
       const gap = moving ? 50 : 250;
       if (this.connected && now - this.lastSnapSend > gap) {
         this.lastSnapSend = now;
@@ -522,7 +606,7 @@ export class OverlayEngine {
     } else {
       s = this.snap ?? this.sim.update(dt);
       const tx = s.x * this.W;
-      const ty = s.y * this.S;
+      const ty = this.snap ? this.mapHeight(s).h : this.sim.abs;
       const k = 1 - Math.exp(-dt * 14);
       this.view.x += (tx - this.view.x) * k;
       this.view.y += (ty - this.view.y) * k;
@@ -593,6 +677,13 @@ export class OverlayEngine {
     if (this.musicOn && s.fx !== 'notes' && r < dt * 0.4) this.fx.emit('note', this.view.x + rnd(-30, 30) * S, this.groundY - 45 * S, 1);
   }
 
+  /** Height of the highest surface at or below `h` under x (for the shadow). */
+  private surfaceUnder(x: number, h: number): number {
+    let best = 0;
+    for (const l of this.ledgeViews()) if (x >= l.x0 && x <= l.x1 && l.h <= h + 2 && l.h > best) best = l.h;
+    return best;
+  }
+
   private toyY(t: ToyDisplay) {
     const bob = t.kind === 'butterfly' ? 34 * this.S + Math.sin(performance.now() / 380 + t.x) * 6 * this.S : 0;
     return this.groundY - t.y - bob;
@@ -607,10 +698,9 @@ export class OverlayEngine {
     const S = this.S;
     const t = performance.now() / 1000;
 
-    // shared lamp glow + hug glow
-    this.lampShown += (this.lamp - this.lampShown) * Math.min(1, dt * 2);
+    // hug glow
     this.glowT = Math.max(0, this.glowT - dt);
-    const glow = Math.max(this.lampShown * 0.55, this.glowT > 0 ? Math.min(1, this.glowT) * 0.5 : 0, this.togetherT > 0 ? 0.45 : 0);
+    const glow = Math.max(this.glowT > 0 ? Math.min(1, this.glowT) * 0.5 : 0, this.togetherT > 0 ? 0.45 : 0);
     if (glow > 0.01) {
       const g = ctx.createRadialGradient(this.view.x, this.groundY, 10, this.view.x, this.groundY, Math.max(this.W, this.H) * 0.7);
       g.addColorStop(0, `rgba(255, 196, 120, ${0.42 * glow})`);
@@ -631,17 +721,21 @@ export class OverlayEngine {
     const base = pose.split('_')[0];
     const a = ANCHORS[base];
     if (a) {
+      this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
+      this.offCtx.imageSmoothingEnabled = false;
+      this.offCtx.setTransform(SUPER, 0, 0, SUPER, 0, 0);
       drawCat(this.offCtx, pose, this.pet.accessory);
       const footY = a.foot + 1;
       const cx = this.view.x;
       const gy = this.groundY - this.view.y;
       ctx.save();
       // soft shadow on the ground
-      const shadowW = a.w * S * 0.36 * Math.max(0.4, 1 - this.view.y / (200 * S));
+      const surf = this.surfaceUnder(cx, this.view.y);
+      const shadowW = a.w * S * 0.36 * Math.max(0.4, 1 - (this.view.y - surf) / (200 * S));
       ctx.fillStyle = 'rgba(42, 20, 56, 0.16)';
       ctx.beginPath();
-      ctx.ellipse(cx, this.groundY - 1, shadowW, 3 * S * 0.6, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, this.groundY - surf - 1, shadowW, 3 * S * 0.6, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.translate(cx, gy);
       ctx.rotate(s.rot);
@@ -652,7 +746,11 @@ export class OverlayEngine {
         ctx.rect(-a.w, -footY - 10, a.w * 2, footY - 4);
         ctx.clip();
       }
-      ctx.drawImage(this.off, -Math.round(a.w / 2), -footY);
+      // crisp pixel art at any size: big nearest-neighbour copy, smoothly scaled down
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(this.off, -Math.round(a.w / 2), -footY, this.off.width / SUPER, this.off.height / SUPER);
+      ctx.imageSmoothingEnabled = false;
       ctx.restore();
       const w = a.w * S * s.sx;
       const h = a.h * S * s.sy;

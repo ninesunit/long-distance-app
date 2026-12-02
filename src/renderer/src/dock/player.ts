@@ -25,6 +25,13 @@ function loadYouTube(): Promise<void> {
   return ytReady;
 }
 
+/** Perceptual volume: sliders feel even across their whole range. */
+export function musicGain() {
+  const p = getPrefs();
+  const v = Math.max(0, Math.min(1, p.volume * p.music));
+  return v * v;
+}
+
 export function targetPos(st: PlayerState, now = Date.now()) {
   return st.playing ? st.pos + Math.max(0, now - st.at) / 1000 : st.pos;
 }
@@ -111,7 +118,7 @@ export class Player {
 
   private async sync() {
     const st = this.state;
-    const vol = getPrefs().volume * getPrefs().music;
+    const vol = musicGain();
     if (!st || !st.songId) {
       this.audio.pause();
       this.yt?.pauseVideo?.();
@@ -202,7 +209,7 @@ export class Player {
   }
 
   applyVolume() {
-    const vol = getPrefs().volume * getPrefs().music;
+    const vol = musicGain();
     this.audio.volume = Math.max(0, Math.min(1, vol));
     this.yt?.setVolume?.(Math.round(vol * 100));
   }

@@ -1,31 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ld, sendLive, useBus, useIdentity, useLive, usePrefs, useStatus } from '../../lib/api';
+import { ld, useBus, useIdentity, usePrefs, useRecord, useStatus } from '../../lib/api';
 import { play } from '../../lib/sfx';
 import { Icon, PageHeader, Segmented, rise, stagger } from '../../ui/kit';
 import Confetti from '../../ui/Confetti';
-import type { HubPage } from '@shared/types';
+import type { GameRec, HubPage } from '@shared/types';
 
-type GameId = 'c4' | 'ttt';
+// The current game lives in the synced record couple/game. Every move is a
+// normal write, so it shows up live on the other computer, is still there after
+// leaving the page or restarting, and reaches an offline partner later.
+
+type GameId = GameRec['game'];
+type Cell = 0 | 1 | 2; // 1 = first player, 2 = second
 
 const SPEC: Record<GameId, { cols: number; rows: number; win: number; gravity: boolean }> = {
   c4: { cols: 7, rows: 6, win: 4, gravity: true },
   ttt: { cols: 3, rows: 3, win: 3, gravity: false },
 };
-
-type Cell = 0 | 1 | 2; // 1 = first player, 2 = second
-
-interface GState {
-  game: GameId;
-  board: Cell[];
-  turn: 1 | 2;
-  n: number;
-  mySide: 1 | 2;
-  vs: 'partner' | 'cat';
-  winner: 0 | 1 | 2 | 3; // 3 = draw
-  line: number[];
-  last: number;
-}
 
 function emptyBoard(g: GameId): Cell[] {
   return Array(SPEC[g].cols * SPEC[g].rows).fill(0);
@@ -97,95 +88,80 @@ export default function Games(_: { arg?: any; go: (p: HubPage, a?: any) => void 
   const status = useStatus();
   const [prefs] = usePrefs();
   const connected = status?.link === 'connected';
+  const solo = !id?.partnerId;
   const [laser, setLaser] = useState(false);
-  const [which, setWhich] = useState<GameId>('c4');
-  const [st, setSt] = useState<GState | null>(null);
-  const stRef = useRef(st);
-  stRef.current = st;
-  const [invite, setInvite] = useState<GameId | null>(null);
+  const rec = useRecord<GameRec>('couple', 'game');
+  const g = rec?.data ?? null;
+  const [which, setWhich] = useState<GameId>(g?.game ?? 'c4');
   const partnerName = id?.partnerName ?? 'Partner';
+  const prevN = useRef<number | null>(null);
+  const prevWinner = useRef<number>(0);
 
   useBus((m) => m.t === 'laser-local' && setLaser(m.on));
 
+  // Who am I in the current game? 0 = watching.
+  const mySide: 0 | 1 | 2 = !g ? 0 : g.p1 === me ? 1 : g.p2 === me ? 2 : 0;
+  const vsCat = g?.p2 === 'cat';
+  const myTurn = !!g && !g.winner && mySide !== 0 && g.turn === mySide;
+  const oppName = vsCat ? 'the cat' : partnerName;
+
+  useEffect(() => {
+    if (g?.game && g.game !== which) setWhich(g.game);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g?.game, g?.at]);
+
+  // Sounds for moves made anywhere, including on the other computer.
+  useEffect(() => {
+    if (!g) return;
+    if (prevN.current !== null && g.n > prevN.current) play(g.game === 'c4' ? 'thud' : 'pop');
+    if (g.winner && !prevWinner.current && prevN.current !== null) {
+      setTimeout(() => play(g.winner === 3 ? 'boop' : g.winner === mySide ? 'success' : 'error'), 250);
+    }
+    prevN.current = g.n;
+    prevWinner.current = g.winner;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g?.n, g?.winner]);
+
+  const write = (next: GameRec) => ld.put('couple', 'game', next);
+
   const start = (game: GameId, vs: 'partner' | 'cat') => {
-    const s: GState = { game, board: emptyBoard(game), turn: 1, n: 0, mySide: 1, vs, winner: 0, line: [], last: -1 };
-    setSt(s);
+    const p2 = vs === 'cat' || !id?.partnerId ? 'cat' : id.partnerId;
+    write({ game, board: emptyBoard(game), turn: 1, n: 0, p1: me, p2, winner: 0, line: [], last: -1, at: Date.now(), by: me });
     setWhich(game);
     play('pop');
-    if (vs === 'partner') sendLive({ t: 'game', game, data: { op: 'new' }, by: me });
   };
 
-  const doMove = (s: GState, move: number, side: 1 | 2): GState | null => {
-    if (s.winner || s.turn !== side) return null;
-    const r = apply(s.game, s.board, move, side);
-    if (!r) return null;
-    const { w, line } = checkWin(s.game, r.board);
-    play(s.game === 'c4' ? 'thud' : 'pop');
-    if (w) setTimeout(() => play(w === 3 ? 'boop' : w === s.mySide ? 'success' : 'error'), 250);
-    return { ...s, board: r.board, turn: side === 1 ? 2 : 1, n: s.n + 1, winner: w, line, last: r.idx };
+  const moveAs = (cur: GameRec, move: number, side: 1 | 2) => {
+    if (cur.winner || cur.turn !== side) return;
+    const r = apply(cur.game, cur.board as Cell[], move, side);
+    if (!r) return;
+    const { w, line } = checkWin(cur.game, r.board);
+    write({ ...cur, board: r.board, turn: side === 1 ? 2 : 1, n: cur.n + 1, winner: w, line, last: r.idx, at: Date.now(), by: me });
   };
 
   const myMove = (move: number) => {
-    const s = stRef.current;
-    if (!s || s.turn !== s.mySide) return;
-    const next = doMove(s, move, s.mySide);
-    if (!next) return;
-    setSt(next);
-    if (s.vs === 'partner') sendLive({ t: 'game', game: s.game, data: { op: 'move', move, n: s.n }, by: me });
+    if (!g || !myTurn) return;
+    moveAs(g, move, mySide as 1 | 2);
   };
 
-  // the cat takes its turn
+  // The cat takes its turn. Only the person playing against it runs the cat.
   useEffect(() => {
-    if (!st || st.vs !== 'cat' || st.winner || st.turn === st.mySide) return;
-    const t = setTimeout(() => {
-      const s = stRef.current!;
-      const m = catMove(s.game, s.board, s.turn);
-      const next = doMove(s, m, s.turn);
-      if (next) setSt(next);
-    }, 650);
+    if (!g || !vsCat || g.winner || g.turn !== 2 || g.p1 !== me) return;
+    const t = setTimeout(() => moveAs(g, catMove(g.game, g.board as Cell[], 2), 2), 650);
     return () => clearTimeout(t);
-  }, [st]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g?.n, g?.p2, g?.winner, g?.at]);
 
-  useLive((m) => {
-    if (m.t !== 'game') return;
-    const d = m.data;
-    if (d.op === 'new') {
-      setInvite(m.game as GameId);
-      setWhich(m.game as GameId);
-      setSt({ game: m.game as GameId, board: emptyBoard(m.game as GameId), turn: 1, n: 0, mySide: 2, vs: 'partner', winner: 0, line: [], last: -1 });
-      play('notify');
-      setTimeout(() => setInvite(null), 3000);
-    }
-    if (d.op === 'move') {
-      const s = stRef.current;
-      if (!s || s.vs !== 'partner') return;
-      if (d.n !== s.n) {
-        // out of sync: ask for the full state
-        sendLive({ t: 'game', game: s.game, data: { op: 'sync?' }, by: me });
-        return;
-      }
-      const other = s.mySide === 1 ? 2 : 1;
-      const next = doMove(s, d.move, other);
-      if (next) setSt(next);
-    }
-    if (d.op === 'sync?' && stRef.current) {
-      const s = stRef.current;
-      sendLive({ t: 'game', game: s.game, data: { op: 'sync', board: s.board, turn: s.turn, n: s.n, side: s.mySide }, by: me });
-    }
-    if (d.op === 'sync') {
-      const s = stRef.current;
-      const { w, line } = checkWin(m.game as GameId, d.board);
-      setSt({ game: m.game as GameId, board: d.board, turn: d.turn, n: d.n, mySide: d.side === 1 ? 2 : 1, vs: 'partner', winner: w, line, last: s?.last ?? -1 });
-    }
-  });
-
-  const spec = st ? SPEC[st.game] : SPEC[which];
-  const myTurn = st && !st.winner && st.turn === st.mySide;
-  const oppName = st?.vs === 'cat' ? 'the cat' : partnerName;
+  const showing = g && g.game === which ? g : null;
+  const spec = SPEC[which];
 
   return (
     <motion.div variants={stagger} initial="hidden" animate="show">
-      <PageHeader icon="games" title="Games" sub="Play together live. If your partner is away, the cat will happily play instead." />
+      <PageHeader
+        icon="games"
+        title="Games"
+        sub={solo ? 'Play against the cat. Pair up to play each other live.' : 'Play together live. Games are saved, so you can come back to them any time.'}
+      />
       <motion.section className={`card laser-card ${laser ? 'on' : ''}`} variants={rise}>
         <motion.div className="laser-orb" animate={laser ? { scale: [1, 1.15, 1] } : {}} transition={{ repeat: Infinity, duration: 0.8 }}>
           <Icon name="laser" size={42} />
@@ -193,7 +169,8 @@ export default function Games(_: { arg?: any; go: (p: HubPage, a?: any) => void 
         <div className="grow">
           <h3>Laser pointer</h3>
           <p className="muted small">
-            Your cursor becomes a red dot on {connected ? `${partnerName}'s` : 'your'} screen and the cat goes wild chasing it. Toggle any time with <kbd>{prefs.laserHotkey.replace('CommandOrControl', 'Ctrl')}</kbd>.
+            Your cursor becomes a red dot {connected ? `on ${partnerName}'s screen` : 'on your screen'} and the cat goes wild chasing it. Toggle any time with{' '}
+            <kbd>{prefs.laserHotkey.replace('CommandOrControl', 'Ctrl')}</kbd>.
           </p>
         </div>
         <button className={`btn ${laser ? 'danger' : 'primary'}`} onClick={() => ld.setLaser(!laser)}>
@@ -205,51 +182,59 @@ export default function Games(_: { arg?: any; go: (p: HubPage, a?: any) => void 
         <div className="row section-head">
           <Segmented
             value={which}
-            onChange={(g) => {
-              setWhich(g);
-              if (st && st.game !== g) setSt(null);
-            }}
+            onChange={(v) => setWhich(v)}
             options={[
               { id: 'c4', label: 'Four in a row' },
               { id: 'ttt', label: 'Tic-tac-toe' },
             ]}
           />
           <div className="spacer" />
-          <button className="btn sm" disabled={!connected} onClick={() => start(which, 'partner')} title={connected ? '' : `${partnerName} is offline`}>
-            Play {partnerName}
-          </button>
+          {!solo && (
+            <button className="btn sm" onClick={() => start(which, 'partner')} title={connected ? '' : `${partnerName} is offline. They can make their move when they are back.`}>
+              {showing && !vsCat && !showing.winner ? 'New game' : `Play ${partnerName}`}
+            </button>
+          )}
           <button className="btn sm ghost" onClick={() => start(which, 'cat')}>
             Play the cat
           </button>
         </div>
-        <AnimatePresence>
-          {invite && (
-            <motion.div className="game-invite" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-              {partnerName} started a game. They go first.
-            </motion.div>
-          )}
-        </AnimatePresence>
         <div className="game-area">
-          {st && st.winner === st.mySide && <Confetti />}
+          {showing && showing.winner !== 0 && showing.winner === mySide && <Confetti />}
           <div className="game-status">
-            {!st ? (
-              <span className="muted">Start a game to play.</span>
-            ) : st.winner ? (
-              <motion.b initial={{ scale: 0.6 }} animate={{ scale: 1 }}>
-                {st.winner === 3 ? "It's a draw" : st.winner === st.mySide ? 'You win' : `${oppName === 'the cat' ? 'The cat' : oppName} wins`}
+            {!showing ? (
+              <span className="muted">{g && g.game !== which ? 'Your saved game is on the other board. Switch back to it, or start a new one here.' : 'Start a game to play.'}</span>
+            ) : showing.winner ? (
+              <motion.b key={showing.at} initial={{ scale: 0.6 }} animate={{ scale: 1 }}>
+                {showing.winner === 3
+                  ? "It's a draw"
+                  : showing.winner === mySide
+                    ? 'You win'
+                    : mySide === 0
+                      ? 'Game over'
+                      : `${vsCat ? 'The cat' : oppName} wins`}
               </motion.b>
             ) : (
               <span>
-                <span className={`token-dot p${st.turn}`} /> {myTurn ? 'Your turn' : `Waiting for ${oppName}...`}
+                <span className={`token-dot p${showing.turn}`} />{' '}
+                {myTurn
+                  ? 'Your turn'
+                  : mySide === 0
+                    ? `${partnerName} is playing the cat`
+                    : `Waiting for ${oppName}${!vsCat && !connected ? ' (offline, they can move later)' : '...'}`}
               </span>
             )}
           </div>
           <div className={`board ${which}`} style={{ gridTemplateColumns: `repeat(${spec.cols}, 1fr)` }}>
-            {(st?.board ?? emptyBoard(which)).map((v, i) => {
+            {(showing?.board ?? emptyBoard(which)).map((v, i) => {
               const col = i % spec.cols;
               const row = Math.floor(i / spec.cols);
               return (
-                <button key={i} className={`cell ${st?.line.includes(i) ? 'win' : ''}`} disabled={!myTurn} onClick={() => myMove(spec.gravity ? col : i)}>
+                <button
+                  key={i}
+                  className={`cell ${showing?.line.includes(i) ? 'win' : ''} ${showing?.last === i ? 'last' : ''}`}
+                  disabled={!myTurn || !showing}
+                  onClick={() => myMove(spec.gravity ? col : i)}
+                >
                   <AnimatePresence>
                     {v !== 0 && (
                       <motion.span
@@ -266,16 +251,16 @@ export default function Games(_: { arg?: any; go: (p: HubPage, a?: any) => void 
               );
             })}
           </div>
-          {st && (
+          {showing && (
             <div className="row small game-legend">
               <span>
-                <span className={`token-dot p${st.mySide}`} /> You
+                <span className="token-dot p1" /> {showing.p1 === me ? 'You' : partnerName}
               </span>
               <span>
-                <span className={`token-dot p${st.mySide === 1 ? 2 : 1}`} /> {oppName}
+                <span className="token-dot p2" /> {showing.p2 === 'cat' ? 'The cat' : showing.p2 === me ? 'You' : partnerName}
               </span>
-              {st.winner !== 0 && (
-                <button className="btn sm primary" onClick={() => start(st.game, st.vs === 'partner' && connected ? 'partner' : 'cat')}>
+              {showing.winner !== 0 && (
+                <button className="btn sm primary" onClick={() => start(showing.game, vsCat || solo ? 'cat' : 'partner')}>
                   Play again
                 </button>
               )}

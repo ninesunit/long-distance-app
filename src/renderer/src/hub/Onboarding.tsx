@@ -65,7 +65,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
             <div className="onb-center">
               <CatPreview accessory="bow" scale={4.5} className="onb-cat" />
               <h1 className="onb-title">Long Distance</h1>
-              <p className="muted onb-lead">A tiny shared world for the two of you: a cat that lives on both desktops, letters, music, photos and little moments, all connected directly between your computers.</p>
+              <p className="muted onb-lead">A pixel cat that lives on your desktop, climbs your windows and keeps you company. Pair with your person to share it across both of your computers, with letters, music, photos and little moments.</p>
               <button className="btn primary lg" onClick={() => next('name')}>
                 Let's set it up
               </button>
@@ -83,8 +83,8 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
                 next(id?.partnerId ? 'done' : 'path');
               }}
             >
-              <h2>What should your partner call you?</h2>
-              <p className="muted">This shows on their screen when you send something.</p>
+              <h2>What should we call you?</h2>
+              <p className="muted">Your cat will know you by this, and so will your partner if you pair up.</p>
               <input className="input big" autoFocus value={name} maxLength={32} placeholder="Your name" onChange={(e) => setName(e.target.value)} />
               <div className="row">
                 <button type="button" className="btn ghost" onClick={() => next('welcome')}>
@@ -100,8 +100,8 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
 
           {step === 'path' && (
             <div className="col onb-form">
-              <h2>How are you joining?</h2>
-              <p className="muted">One of you sets up the connection once. The other just pastes a code.</p>
+              <h2>How would you like to start?</h2>
+              <p className="muted">Pairing connects two computers: one of you sets it up once, the other pastes a code. Or just enjoy the cat on your own, and pair later.</p>
               <div className="onb-choices">
                 <motion.button className="onb-choice" whileHover={{ y: -4 }} whileTap={{ scale: 0.98 }} onClick={() => next('host')}>
                   <Icon name="star" size={34} />
@@ -113,15 +113,17 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
                   <b>I have a code</b>
                   <span>Your partner already set it up and sent you an invite code.</span>
                 </motion.button>
+                <motion.button className="onb-choice" whileHover={{ y: -4 }} whileTap={{ scale: 0.98 }} onClick={onDone}>
+                  <Icon name="cat" size={34} />
+                  <b>Just me for now</b>
+                  <span>A desktop cat all to yourself. You can pair with someone any time in Settings.</span>
+                </motion.button>
               </div>
               <div className="row">
                 <button className="btn ghost" onClick={() => next('name')}>
                   Back
                 </button>
                 <div className="spacer" />
-                <button className="btn ghost sm" onClick={onDone}>
-                  Look around first
-                </button>
               </div>
             </div>
           )}

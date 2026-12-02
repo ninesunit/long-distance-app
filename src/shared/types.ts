@@ -74,6 +74,21 @@ export interface RoomState {
   by: string;
 }
 
+/** couple/game: the current board game, saved and synced like everything else. */
+export interface GameRec {
+  game: 'c4' | 'ttt';
+  board: (0 | 1 | 2)[];
+  turn: 1 | 2;
+  n: number; // moves made
+  p1: string; // deviceId, goes first
+  p2: string; // deviceId or 'cat'
+  winner: 0 | 1 | 2 | 3; // 3 = draw
+  line: number[];
+  last: number;
+  at: number;
+  by: string;
+}
+
 export interface Needs {
   fullness: number; // 0..100
   thirst: number;
@@ -184,7 +199,9 @@ export interface Milestone {
 
 export interface PetSnap {
   x: number; // normalized centre x (0..1 of work area width)
-  y: number; // px above ground, normalized by work area height
+  y: number; // height above the taskbar in sprite pixels
+  yh?: number; // the same height as a share of the screen (for window ledges)
+  perch?: boolean; // standing on an app window
   pose: string; // sprite id
   frame: number;
   flip: boolean;
@@ -261,7 +278,9 @@ export interface Prefs {
   music: number;
   ambience: number;
   reduceMotion: boolean;
-  dock: { x: number | null; y: number | null; edge: 'bottom' | 'right' };
+  dock: { x: number | null; y: number | null; edge: 'bottom' | 'right'; mini?: boolean; mx?: number | null; my?: number | null };
+  climbWindows: boolean; // the cat may jump onto app windows
+  autoUpdate: boolean; // install updates by itself
   launchAtLogin: boolean;
   micId?: string;
   speakerId?: string;
@@ -272,6 +291,8 @@ export interface Prefs {
 
 export const DEFAULT_PREFS: Prefs = {
   catSize: 1,
+  climbWindows: true,
+  autoUpdate: true,
   volume: 0.8,
   sfx: 0.8,
   music: 0.7,
@@ -313,7 +334,8 @@ export type BusMsg =
   | { t: 'hold-local'; on: boolean }
   | { t: 'player'; cmd: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'seek' | 'song' | 'shuffle'; arg?: any }
   | { t: 'player-state'; time: number; duration: number; songId: string | null; playing: boolean; level: number }
-  | { t: 'walkie-state'; tx: boolean; rx: boolean };
+  | { t: 'walkie-state'; tx: boolean; rx: boolean }
+  | { t: 'update-ready'; version: string };
 
 export interface ImportProgress {
   stage: string;

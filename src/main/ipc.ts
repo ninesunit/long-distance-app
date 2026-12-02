@@ -1,6 +1,8 @@
 // IPC bridge between renderer windows and the Core.
 
 import { ipcMain, BrowserWindow, shell, app, screen, clipboard } from 'electron';
+import fs from 'fs';
+import path from 'path';
 import type { Core } from './core/core';
 import {
   broadcast,
@@ -11,6 +13,10 @@ import {
   getDock,
   getHub,
   toggleDock,
+  dockDragStart,
+  dockDragEnd,
+  setDockMini,
+  isDockMini,
 } from './windows';
 import { COLLECTIONS, type BusMsg, type Collection, type Prefs } from '../shared/types';
 import { ACL_SNIPPET } from './core/pairing';
@@ -18,6 +24,22 @@ import { runImport } from './core/importer';
 import { applyHotkeys, setLaser } from './hotkeys';
 
 const isCol = (c: any): c is Collection => COLLECTIONS.includes(c);
+
+let lastDesk: any = { ledges: [], idle: 0, t: 0 };
+export function setDesk(d: any) {
+  lastDesk = d;
+}
+
+/** Renderer errors go to a small rolling log so problems can be diagnosed later. */
+export function logError(where: string, msg: string) {
+  try {
+    const f = path.join(app.getPath('userData'), 'logs', 'errors.log');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    if (fs.existsSync(f) && fs.statSync(f).size > 512 * 1024) fs.renameSync(f, f + '.old');
+    fs.appendFileSync(f, `${new Date().toISOString()} [${where}] ${msg.slice(0, 4000)}
+`);
+  } catch {}
+}
 const ALLOWED_LINKS = [
   'https://login.tailscale.com/',
   'https://tailscale.com/',
@@ -74,19 +96,26 @@ export function registerIpc(core: Core) {
 
   // ---- windows ---------------------------------------------------------------
   ipcMain.on('win:dock-interactive', (_e, on: boolean) => setDockInteractive(!!on));
-  ipcMain.on('win:dock-move', (_e, dx: number, dy: number) => {
+  const saveDock = () => {
     const d = getDock();
     if (!d) return;
     const [x, y] = d.getPosition();
-    d.setPosition(Math.round(x + dx), Math.round(y + dy));
-  });
-  ipcMain.on('win:dock-moved', () => {
-    const d = getDock();
-    if (!d) return;
-    const [x, y] = d.getPosition();
-    core.settings.data.prefs.dock = { ...core.settings.data.prefs.dock, x, y };
+    const cur = core.settings.data.prefs.dock;
+    core.settings.data.prefs.dock = isDockMini() ? { ...cur, mini: true, mx: x, my: y } : { ...cur, mini: false, x, y };
     core.settings.save();
+  };
+  ipcMain.on('win:dock-drag-start', () => dockDragStart());
+  ipcMain.handle('win:dock-drag-end', () => {
+    const r = dockDragEnd();
+    if (r.moved > 3) saveDock();
+    return r;
   });
+  ipcMain.handle('win:dock-mini', (_e, on: boolean) => {
+    const r = setDockMini(!!on);
+    saveDock();
+    return r;
+  });
+  ipcMain.handle('win:dock-state', () => ({ mini: isDockMini() }));
   ipcMain.on('win:toggle-dock', () => toggleDock());
   ipcMain.on('laser:set', (_e, on: boolean) => setLaser(!!on));
   ipcMain.on('win:hub', (_e, action: 'hide' | 'minimize' | 'maximize') => {
@@ -141,6 +170,8 @@ export function registerIpc(core: Core) {
   ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(String(text ?? '')));
   ipcMain.handle('clipboard:read', () => clipboard.readText());
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('desk:get', () => lastDesk);
+  ipcMain.on('log:error', (_e, where: string, msg: string) => logError(String(where), String(msg)));
   ipcMain.on('app:quit', () => {
     (app as any).isQuitting = true;
     app.quit();

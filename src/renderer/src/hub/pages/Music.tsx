@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ld, bus, uid, useBus, useCollection, useIdentity, useRecord, fileToBlob, whose } from '../../lib/api';
+import { ld, bus, uid, useBus, useCollection, useIdentity, useRecord, usePrefs, fileToBlob, whose } from '../../lib/api';
 import { play } from '../../lib/sfx';
 import { AMBIENCES } from '../../lib/ambience';
 import { Empty, Icon, PageHeader, Slider, Spinner, rise, stagger } from '../../ui/kit';
@@ -24,6 +24,7 @@ export default function Music(_: { arg?: any; go: (p: HubPage, a?: any) => void 
   const [drag, setDrag] = useState(false);
   const [seeking, setSeeking] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [prefs, setPrefs] = usePrefs();
   const songs = recs.slice().sort((a, b) => a.data.at - b.data.at);
   const cur = songs.find((s) => s.id === player?.data.songId);
   const r = room?.data ?? { ambience: null, ambVol: 0.6, lamp: 0, by: me };
@@ -52,7 +53,7 @@ export default function Music(_: { arg?: any; go: (p: HubPage, a?: any) => void 
 
   return (
     <motion.div variants={stagger} initial="hidden" animate="show">
-      <PageHeader icon="music" title="Music and lamp" sub="Press play and it plays on both computers at the same moment." />
+      <PageHeader icon="music" title="Music" sub={id?.partnerId ? 'Press play and it plays on both computers at the same moment.' : 'Your music library, with cozy ambience on the side.'} />
       <div className="music-top">
         <motion.section className="card now-playing" variants={rise}>
           <div className={`record ${player?.data.playing ? 'spin' : ''}`}>
@@ -115,6 +116,10 @@ export default function Music(_: { arg?: any; go: (p: HubPage, a?: any) => void 
               <motion.button className="btn icon" onClick={() => cmd('next')} whileTap={{ scale: 0.9 }} title="Next">
                 <svg viewBox="0 0 16 16" className="ctl fill"><path d="M10 3h2v10h-2zM2 3v10l7-5z" /></svg>
               </motion.button>
+              <div className="np-vol" title="Music volume on this computer">
+                <svg viewBox="0 0 16 16" className="ctl fill"><path d="M2 6h3l4-3v10l-4-3H2z" />{prefs.music > 0.02 && <path d="M11 5.5c1 .8 1 4.2 0 5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />}{prefs.music > 0.5 && <path d="M12.8 4c2 1.6 2 6.4 0 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />}</svg>
+                <Slider value={prefs.music} onChange={(v) => setPrefs({ music: v })} />
+              </div>
               <div className="eq-viz">
                 {Array.from({ length: 5 }).map((_, i) => (
                   <i key={i} className={player?.data.playing ? 'on' : ''} style={{ animationDelay: `${-i * 0.17}s` }} />
@@ -125,14 +130,8 @@ export default function Music(_: { arg?: any; go: (p: HubPage, a?: any) => void 
         </motion.section>
 
         <motion.section className="card lamp-card" variants={rise}>
-          <div className="lamp-visual" style={{ ['--glow' as any]: r.lamp }}>
-            <div className="lamp-glow" />
-            <img className="px" src="./sprites/toys/lamp.png" />
-          </div>
-          <h3>Shared lamp</h3>
-          <p className="muted small">A warm glow on both of your desktops. Turn it up when it gets cozy.</p>
-          <Slider value={r.lamp} onChange={(v) => setRoom({ lamp: v })} />
-          <h3 className="mt">Ambience</h3>
+          <h3>Ambience</h3>
+          <p className="muted small">{id?.partnerId ? 'Background sounds that play on both computers. Pick one to set the mood.' : 'Background sounds to set the mood.'}</p>
           <div className="amb-grid">
             {AMBIENCES.map((a) => (
               <motion.button
@@ -152,7 +151,7 @@ export default function Music(_: { arg?: any; go: (p: HubPage, a?: any) => void 
             ))}
           </div>
           <div className="row">
-            <span className="muted small">Volume</span>
+            <span className="muted small">Ambience volume</span>
             <Slider value={r.ambVol} onChange={(v) => setRoom({ ambVol: v })} />
           </div>
         </motion.section>

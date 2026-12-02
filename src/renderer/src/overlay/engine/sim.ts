@@ -2,6 +2,10 @@
 // has the lower device id while both are online, or each computer on its own
 // while apart, or whoever is currently holding the cat). The other computer
 // just renders the snapshots this produces, so both screens always agree.
+//
+// Heights are measured in px above the taskbar. The cat can stand on the
+// ground or on a "ledge": the visible top edge of an app window. Ledges come
+// from the main process a few times a second and move when windows move.
 
 import type { PetSnap, ToyKind } from '@shared/types';
 import { ANCHORS } from '../../lib/sprites';
@@ -14,6 +18,7 @@ export type Mode =
   | 'run'
   | 'sleep'
   | 'jump'
+  | 'crouch'
   | 'held'
   | 'fall'
   | 'land'
@@ -26,12 +31,17 @@ export type Mode =
   | 'sneeze'
   | 'play'
   | 'pounce'
+  | 'stalk'
   | 'startled'
   | 'wet'
   | 'chase'
   | 'happy'
   | 'greet'
-  | 'dance';
+  | 'dance'
+  | 'peek'
+  | 'beg'
+  | 'zoomies'
+  | 'loaf';
 
 export interface ToyView {
   id: string;
@@ -40,10 +50,29 @@ export interface ToyView {
   permanent: boolean;
 }
 
+export interface LedgeView {
+  id: string;
+  x0: number;
+  x1: number;
+  h: number; // px above the ground
+  front: boolean;
+}
+
+export interface CursorView {
+  x: number;
+  h: number; // px above the ground
+  speed: number; // px/s, smoothed
+  still: number; // seconds without moving
+}
+
 export interface SimEnv {
   width: () => number;
   scale: () => number;
+  groundH: () => number; // px from the top of the screen to the ground
   toys: () => ToyView[];
+  ledges: () => LedgeView[];
+  cursor: () => CursorView | null;
+  userIdle: () => number; // seconds since the person last touched the computer
   laser: () => { x: number; y: number } | null; // y = px above ground
   needs: () => { fullness: number; thirst: number; energy: number; happiness: number };
   musicOn: () => boolean;
@@ -64,12 +93,15 @@ interface Plan {
   dur?: number;
   toX?: number;
   toyId?: string;
+  ledge?: string; // jump target ledge after arriving
   then?: Plan; // what to do on arrival
 }
 
 export class PetSim {
   x = 300;
-  y = 0; // height above ground (px)
+  y = 0; // height above the current surface (px)
+  base = 0; // height of the current surface above the ground (px)
+  perch: string | null = null; // ledge id the cat is standing on
   vx = 0;
   vy = 0;
   facing: 1 | -1 = 1;
@@ -91,11 +123,23 @@ export class PetSim {
   private jumpFrom = { x: 0, y: 0 };
   private jumpTo = { x: 0, y: 0 };
   private jumpH = 0;
+  private jumpLedge: string | null = null;
   private toyId: string | null = null;
   private wetCooldown = 0;
   private startleCooldown = 0;
   private hits = 0;
   private lastLaser = 0;
+  private lastPet = Date.now();
+  private lastBeg = 0;
+  private lastAttention = Date.now();
+  private perchSince = 0;
+  private wasAway = false;
+  private zoomLeft = 0;
+  private stalkX = 0;
+  private stalkH = 0;
+  private lastLedgeX0 = 0;
+  private lastLedgeX1 = 0;
+  private rideWobble = 0;
 
   constructor(private env: SimEnv) {
     this.x = env.width() * rnd(0.3, 0.7);
@@ -103,6 +147,11 @@ export class PetSim {
 
   get catW() {
     return 62 * this.env.scale();
+  }
+
+  /** Height above the ground right now. */
+  get abs() {
+    return this.base + this.y;
   }
 
   private say(mood: string, secs = 1.6) {
@@ -117,29 +166,88 @@ export class PetSim {
     this.sx = 1;
     this.sy = 1;
     this.rot = 0;
-    if (mode !== 'sleep' && mode !== 'nap') this.env.setSleeping(false);
+    if (mode !== 'sleep' && mode !== 'nap' && mode !== 'loaf') this.env.setSleeping(false);
   }
 
-  private bounds() {
+  private ledge(): LedgeView | null {
+    if (!this.perch) return null;
+    return this.env.ledges().find((l) => l.id === this.perch && this.x >= l.x0 - 2 && this.x <= l.x1 + 2) ?? this.env.ledges().find((l) => l.id === this.perch) ?? null;
+  }
+
+  private bounds(): [number, number] {
     const m = this.catW / 2 + 4;
+    const l = this.ledge();
+    if (l) return [l.x0 + this.catW * 0.32, l.x1 - this.catW * 0.32];
     return [m, this.env.width() - m];
+  }
+
+  private grounded() {
+    return !['jump', 'fall', 'held', 'startled', 'crouch'].includes(this.mode);
   }
 
   private walkTo(x: number, then: Plan | null, run = false) {
     const [a, b] = this.bounds();
-    const to = clamp(x, a, b);
+    const to = clamp(x, a, Math.max(a, b));
     this.plan = { mode: run ? 'run' : 'walk', toX: to, then: then ?? undefined };
     this.facing = to >= this.x ? 1 : -1;
     this.set(run ? 'run' : 'walk');
   }
 
-  private jump(toX: number, toY: number, h: number, dur: number) {
-    this.jumpFrom = { x: this.x, y: this.y };
-    this.jumpTo = { x: toX, y: toY };
-    this.jumpH = h;
+  /** Jump from the current spot to (toX, toH above ground), landing on a ledge or the ground. */
+  private jumpTo2(toX: number, toH: number, ledge: string | null) {
+    const from = this.abs;
+    const rise = Math.max(0, toH - from);
+    const S = this.env.scale();
+    const arc = rise + 26 * S + Math.min(60 * S, Math.abs(toX - this.x) * 0.15);
+    const dur = clamp(0.38 + Math.sqrt(Math.max(rise, Math.abs(from - toH)) + Math.abs(toX - this.x) * 0.4) / 55, 0.42, 1.05);
+    this.base = 0;
+    this.y = from;
+    this.perch = null;
+    this.jumpLedge = ledge;
+    this.jumpFrom = { x: this.x, y: from };
+    this.jumpTo = { x: toX, y: toH };
+    this.jumpH = arc - Math.max(0, toH - from) * 0.5;
     if (Math.abs(toX - this.x) > 2) this.facing = toX > this.x ? 1 : -1;
     this.set('jump', dur);
     this.env.sound('jump');
+  }
+
+  private jump(toX: number, toY: number, h: number, dur: number) {
+    // a hop on the current surface
+    this.jumpFrom = { x: this.x, y: this.abs };
+    this.jumpTo = { x: toX, y: this.base + toY };
+    this.jumpLedge = this.perch;
+    this.jumpH = h;
+    this.y = this.abs;
+    this.base = 0;
+    this.perch = null;
+    if (Math.abs(toX - this.x) > 2) this.facing = toX > this.x ? 1 : -1;
+    this.set('jump', dur);
+    this.env.sound('jump');
+  }
+
+  private landOn(ledge: string | null, h: number) {
+    this.perch = ledge;
+    this.base = ledge ? h : 0;
+    this.y = 0;
+    if (ledge) {
+      this.perchSince = performance.now();
+      const l = this.env.ledges().find((q) => q.id === ledge);
+      this.lastLedgeX0 = l?.x0 ?? 0;
+      this.lastLedgeX1 = l?.x1 ?? 0;
+    }
+  }
+
+  /** Start falling from wherever the cat is (window closed, dragged away...). */
+  private dropFromHere(vx = 0) {
+    const a = this.abs;
+    this.perch = null;
+    this.base = 0;
+    this.y = a;
+    this.vx = vx;
+    this.vy = 0;
+    this.plan = null;
+    this.set('fall');
   }
 
   // ---------------------------------------------------------------------------
@@ -148,6 +256,9 @@ export class PetSim {
 
   grab() {
     this.plan = null;
+    if (this.mode !== 'held') this.y = this.abs;
+    this.base = 0;
+    this.perch = null;
     this.set('held');
     this.toyId = null;
     this.env.sound('meow');
@@ -170,8 +281,10 @@ export class PetSim {
 
   pet() {
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump') return;
-    const wasAsleep = this.mode === 'sleep' || this.mode === 'nap';
+    const wasAsleep = this.mode === 'sleep' || this.mode === 'nap' || this.mode === 'loaf';
     this.plan = null;
+    this.lastPet = Date.now();
+    this.lastAttention = Date.now();
     this.set('happy', 2.4);
     this.say('love', 2.4);
     this.env.sound(wasAsleep ? 'meow-small' : 'purr');
@@ -179,7 +292,7 @@ export class PetSim {
   }
 
   greet() {
-    if (this.mode === 'held' || this.mode === 'fall') return;
+    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump') return;
     this.plan = null;
     this.set('greet', 2.2);
     this.say('love', 2.5);
@@ -187,8 +300,9 @@ export class PetSim {
   }
 
   react(kind: 'think' | 'kiss' | 'hug' | 'boop' | 'goodnight' | 'hold') {
-    if (this.mode === 'held' || this.mode === 'fall') return;
+    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump') return;
     this.plan = null;
+    this.lastAttention = Date.now();
     if (kind === 'goodnight') {
       this.set('sleep', 40);
       this.say('zzz', 3);
@@ -206,26 +320,82 @@ export class PetSim {
   }
 
   /** Adopt a snapshot from the previous authority so the hand-off is seamless. */
-  adopt(s: PetSnap, width: number) {
+  adopt(s: PetSnap, width: number, absH: number, perch: string | null) {
     this.x = s.x * width;
-    this.y = s.y * this.env.scale();
     this.facing = s.flip ? -1 : 1;
     this.pose = s.pose;
     this.plan = null;
-    this.set(this.y > 1 ? 'fall' : 'idle', 1);
     this.vx = 0;
     this.vy = 0;
+    if (perch) {
+      this.landOn(perch, absH);
+      this.set('idle', 1);
+    } else {
+      this.perch = null;
+      this.base = 0;
+      this.y = absH;
+      this.set(absH > 1 ? 'fall' : 'idle', 1);
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Brain
   // ---------------------------------------------------------------------------
 
+  private reachableLedges(): LedgeView[] {
+    const S = this.env.scale();
+    const maxRise = this.env.groundH() * 0.85;
+    return this.env.ledges().filter((l) => {
+      if (l.id === this.perch) return false;
+      if (l.x1 - l.x0 < this.catW * 1.3) return false;
+      const rise = l.h - this.abs;
+      if (rise > maxRise) return false;
+      if (this.perch) {
+        // hop between windows only when they are close
+        const dx = this.x < l.x0 ? l.x0 - this.x : this.x > l.x1 ? this.x - l.x1 : 0;
+        return dx < 420 * (S / 2) && Math.abs(rise) < 360 * (S / 2);
+      }
+      return true;
+    });
+  }
+
+  /** Walk under a ledge, crouch, and jump up onto it. */
+  private goClimb(l: LedgeView) {
+    const S = this.env.scale();
+    const lo = l.x0 + this.catW * 0.5;
+    const hi = l.x1 - this.catW * 0.5;
+    const landX = clamp(this.x + rnd(-80, 80) * S, lo, hi);
+    if (this.perch) {
+      // jump straight across from here
+      this.plan = { mode: 'crouch', ledge: l.id, toX: landX };
+      this.facing = landX >= this.x ? 1 : -1;
+      this.set('crouch', 0.32);
+      return;
+    }
+    const launch = clamp(landX + (landX > this.x ? -1 : 1) * rnd(20, 70) * S, this.catW, this.env.width() - this.catW);
+    this.walkTo(launch, { mode: 'crouch', ledge: l.id, toX: landX }, Math.random() < 0.35);
+  }
+
+  private goDown() {
+    const [a, b] = this.bounds();
+    const S = this.env.scale();
+    // walk to an edge, peek over it, then jump down
+    const toRight = this.x - a > b - this.x ? false : true;
+    const edge = toRight ? b : a;
+    this.walkTo(edge, { mode: 'peek', dur: rnd(0.8, 1.6) });
+    this.facing = toRight ? 1 : -1;
+    void S;
+  }
+
   private decide() {
     const n = this.env.needs();
     const toys = this.env.toys();
     const hour = new Date().getHours();
     const night = hour >= 0 && hour < 6;
+    const S = this.env.scale();
+    const idle = this.env.userIdle();
+    const cur = this.env.cursor();
+    const onLedge = !!this.perch;
     const find = (kinds: ToyKind[]) => {
       const c = toys.filter((t) => kinds.includes(t.kind));
       if (!c.length) return null;
@@ -233,19 +403,33 @@ export class PetSim {
       return c[0];
     };
     const goTo = (t: ToyView, mode: Mode, dur: number, offset = 0.42) => {
+      if (onLedge) return this.goDown();
       const side = t.x > this.x ? -1 : 1;
       this.toyId = t.id;
       this.walkTo(t.x + side * this.catW * offset, { mode, dur, toyId: t.id }, n.energy > 40 && Math.random() < 0.3);
     };
 
     if (this.env.laser()) {
+      if (onLedge) return this.dropFromHere(this.facing * 80);
       this.set('chase');
       return;
     }
+
+    // Nobody at the computer: find a cosy spot and sleep until they are back.
+    if (idle > 300) {
+      this.wasAway = true;
+      const p = find(['pillow']);
+      if (p && !onLedge && Math.random() < 0.6) return goTo(p, 'nap', rnd(40, 90), 0);
+      this.set(onLedge ? 'loaf' : 'sleep', rnd(40, 90));
+      this.say('zzz', 3);
+      this.env.setSleeping(true);
+      return;
+    }
+
     if (n.energy < 18 || (night && n.energy < 60 && Math.random() < 0.5)) {
       const p = find(['pillow']);
       if (p) return goTo(p, 'nap', rnd(25, 50), 0);
-      this.set('sleep', rnd(25, 60));
+      this.set(onLedge ? 'loaf' : 'sleep', rnd(25, 60));
       this.env.setSleeping(true);
       return;
     }
@@ -257,27 +441,74 @@ export class PetSim {
       const f = find(['sushi', 'fish', 'cupcake']);
       if (f) return goTo(f, 'eat', 3.4);
     }
-    if (this.env.musicOn() && Math.random() < 0.35) {
+    // Hungry or thirsty with nothing to eat: come and ask.
+    if ((n.fullness < 30 || n.thirst < 30) && Date.now() - this.lastBeg > 90_000 && cur && !onLedge) {
+      this.lastBeg = Date.now();
+      this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.7, { mode: 'beg', dur: 3.2 });
+      return;
+    }
+    if (this.env.musicOn() && Math.random() < 0.3) {
       this.set('dance', rnd(4, 7));
       this.say('note', 2);
       return;
     }
 
-    const options: [number, () => void][] = [
-      [26, () => this.walkTo(this.x + rnd(-1, 1) * this.env.width() * 0.35, null)],
-      [10, () => this.walkTo(rnd(0.1, 0.9) * this.env.width(), null, n.energy > 60)],
-      [14, () => this.set('idle', rnd(2, 5))],
-      [16, () => this.set('sit', rnd(4, 9))],
-      [5, () => this.set('stretch', 1.4)],
-      [n.energy < 60 ? 9 : 2, () => {
-        this.set('sleep', rnd(18, 45));
-        this.env.setSleeping(true);
-      }],
-    ];
-    const visit = toys.filter((t) => t.kind !== 'cucumber' && t.kind !== 'splash');
+    const W = this.env.width();
+    const options: [number, () => void][] = [];
+    const ledges = this.reachableLedges();
+    const perchedFor = onLedge ? (performance.now() - this.perchSince) / 1000 : 0;
+
+    if (onLedge) {
+      options.push(
+        [14, () => this.walkTo(this.x + rnd(-1, 1) * 160 * S, null)],
+        [16, () => this.set('sit', rnd(4, 10))],
+        [10, () => this.set('loaf', rnd(10, 30))],
+        [6, () => this.set('idle', rnd(2, 4))],
+        [Math.min(30, 4 + perchedFor / 4), () => this.goDown()],
+        [3, () => this.set('stretch', 1.4)]
+      );
+      if (ledges.length) options.push([7, () => this.goClimb(pick(ledges))]);
+    } else {
+      options.push(
+        [22, () => this.walkTo(this.x + rnd(-1, 1) * W * 0.35, null)],
+        [9, () => this.walkTo(rnd(0.1, 0.9) * W, null, n.energy > 60)],
+        [12, () => this.set('idle', rnd(2, 5))],
+        [14, () => this.set('sit', rnd(4, 9))],
+        [5, () => this.set('stretch', 1.4)],
+        [
+          n.energy < 60 ? 9 : 2,
+          () => {
+            this.set('sleep', rnd(18, 45));
+            this.env.setSleeping(true);
+          },
+        ]
+      );
+      if (ledges.length) {
+        // Cats like being up high, and especially on whatever you are using.
+        const front = ledges.find((l) => l.front);
+        options.push([front ? 14 : 9, () => this.goClimb(front && Math.random() < 0.6 ? front : pick(ledges))]);
+      }
+      if (n.energy > 75 && Math.random() < 0.5) options.push([3, () => this.startZoomies()]);
+      // Keep you company: wander over to where the mouse is resting.
+      if (cur && cur.still > 3 && cur.h < 220 * S && Math.abs(cur.x - this.x) > 160 * S) {
+        options.push([8, () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.8, { mode: 'sit', dur: rnd(5, 10) })]);
+      }
+      // Ignored for a while: ask for attention.
+      if (cur && idle < 15 && Date.now() - this.lastAttention > 20 * 60_000) {
+        options.push([
+          12,
+          () => {
+            this.lastAttention = Date.now();
+            this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.7, { mode: 'beg', dur: 2.6 });
+          },
+        ]);
+      }
+    }
+
+    const visit = onLedge ? [] : toys.filter((t) => t.kind !== 'cucumber' && t.kind !== 'splash');
     if (visit.length) {
       options.push([
-        26,
+        24,
         () => {
           const t = pick(visit);
           switch (t.kind) {
@@ -316,6 +547,13 @@ export class PetSim {
     options[0][1]();
   }
 
+  private startZoomies() {
+    this.zoomLeft = Math.floor(rnd(3, 6));
+    this.say('!', 0.8);
+    this.set('zoomies');
+    this.plan = { mode: 'zoomies', toX: this.x < this.env.width() / 2 ? rnd(0.7, 0.92) * this.env.width() : rnd(0.08, 0.3) * this.env.width() };
+  }
+
   private arrive() {
     const p = this.plan?.then;
     this.plan = null;
@@ -325,6 +563,27 @@ export class PetSim {
     if (toy) this.facing = toy.x >= this.x ? 1 : -1;
     this.toyId = p.toyId ?? null;
     switch (p.mode) {
+      case 'crouch': {
+        const l = this.env.ledges().find((q) => q.id === p.ledge);
+        if (!l) return this.set('idle', 1);
+        this.plan = { mode: 'crouch', ledge: p.ledge, toX: p.toX };
+        this.facing = (p.toX ?? l.x0) >= this.x ? 1 : -1;
+        this.set('crouch', 0.36);
+        return;
+      }
+      case 'peek':
+        this.set('peek', p.dur ?? 1.2);
+        this.say('?', 1);
+        return;
+      case 'beg': {
+        const cur = this.env.cursor();
+        if (cur) this.facing = cur.x >= this.x ? 1 : -1;
+        this.set('beg', p.dur ?? 3);
+        const n = this.env.needs();
+        this.say(n.fullness < 30 ? 'yum' : n.thirst < 30 ? 'yum' : 'love', p.dur ?? 3);
+        this.env.sound('meow');
+        return;
+      }
       case 'eat':
         this.set('eat', p.dur);
         this.say('yum', p.dur);
@@ -373,6 +632,34 @@ export class PetSim {
   // Tick
   // ---------------------------------------------------------------------------
 
+  /** Keep a perched cat on its window: ride along when it moves, fall when it goes. */
+  private trackLedge() {
+    if (!this.perch || this.mode === 'jump' || this.mode === 'fall' || this.mode === 'held') return;
+    const all = this.env.ledges().filter((l) => l.id === this.perch);
+    if (!all.length) return this.dropFromHere();
+    // the same window can have several visible pieces; stay on the one we are on
+    let l = all.find((q) => this.x >= q.x0 - 4 && q.x1 + 4 >= this.x) ?? null;
+    const moved = all[0];
+    const dx0 = moved.x0 - this.lastLedgeX0;
+    const dx1 = moved.x1 - this.lastLedgeX1;
+    if (Math.abs(dx0 - dx1) < 3 && Math.abs(dx0) > 0.5 && all.length === 1) {
+      // the whole window slid sideways: carry the cat along
+      this.x += dx0;
+      l = moved;
+      if (Math.abs(dx0) > 6) this.rideWobble = 0.4;
+    }
+    this.lastLedgeX0 = moved.x0;
+    this.lastLedgeX1 = moved.x1;
+    if (!l) return this.dropFromHere();
+    const dh = l.h - this.base;
+    if (Math.abs(dh) > 6) this.rideWobble = 0.4;
+    this.base = l.h;
+    if (this.base <= 2) {
+      this.base = 0;
+      this.perch = null;
+    }
+  }
+
   update(dt: number): PetSnap {
     dt = Math.min(dt, 0.05);
     const S = this.env.scale();
@@ -385,22 +672,50 @@ export class PetSim {
     }
     this.wetCooldown -= dt;
     this.startleCooldown -= dt;
+    this.rideWobble = Math.max(0, this.rideWobble - dt);
     this.fx = '';
+    this.trackLedge();
+
+    // Welcome back after being away from the computer.
+    const idle = this.env.userIdle();
+    if (this.wasAway && idle < 3) {
+      this.wasAway = false;
+      if (['sleep', 'nap', 'loaf', 'sit', 'idle'].includes(this.mode)) {
+        this.plan = null;
+        this.set('stretch', 1.4);
+        this.say('love', 2.5);
+        this.env.sound('meow-happy');
+        this.lastAttention = Date.now();
+      }
+    }
 
     // Laser interrupts most things.
     const laser = this.env.laser();
     if (laser) this.lastLaser = performance.now();
-    if (
-      laser &&
-      !['held', 'fall', 'jump', 'chase', 'startled', 'land'].includes(this.mode)
-    ) {
+    if (laser && !['held', 'fall', 'jump', 'chase', 'startled', 'land', 'crouch'].includes(this.mode)) {
       this.plan = null;
-      this.set('chase');
+      if (this.perch) this.dropFromHere(Math.sign(laser.x - this.x) * 120);
+      else this.set('chase');
       this.say('!', 0.8);
     }
 
-    // Chaos toys trigger when walking past.
-    if ((this.mode === 'walk' || this.mode === 'run' || this.mode === 'chase') && this.y < 2) {
+    // A fast-moving cursor nearby can set off the hunter.
+    const cur = this.env.cursor();
+    if (cur && !laser && ['idle', 'sit', 'walk'].includes(this.mode) && this.env.needs().energy > 35) {
+      const d = Math.abs(cur.x - this.x);
+      const dh = cur.h - this.abs;
+      if (cur.speed > 900 && d < 260 * (S / 2) && dh > -20 && dh < 160 * (S / 2) && Math.random() < dt * 1.6) {
+        this.plan = null;
+        this.stalkX = cur.x;
+        this.stalkH = Math.max(this.abs, cur.h);
+        this.facing = cur.x >= this.x ? 1 : -1;
+        this.set('stalk', rnd(0.6, 1.1));
+        this.say('!', 0.7);
+      }
+    }
+
+    // Chaos toys trigger when walking past (on the ground only).
+    if ((this.mode === 'walk' || this.mode === 'run' || this.mode === 'chase' || this.mode === 'zoomies') && this.abs < 2) {
       for (const t of this.env.toys()) {
         const d = Math.abs(t.x - this.x);
         if (t.kind === 'cucumber' && d < this.catW * 0.85 && this.startleCooldown <= 0) {
@@ -429,20 +744,113 @@ export class PetSim {
     switch (this.mode) {
       case 'idle':
       case 'sit':
-      case 'greet':
+      case 'greet': {
         this.pose = this.mode === 'sit' ? 'sit' : 'stand';
         if (this.mode === 'greet') {
           const ph = this.t / 0.45;
           this.y = Math.max(0, Math.sin(Math.min(1, ph) * Math.PI) * 14 * S);
         }
+        // watch the cursor when it is close
+        if (cur && Math.abs(cur.x - this.x) < 340 * (S / 2) && Math.abs(cur.x - this.x) > 12 && this.t > 0.4) this.facing = cur.x >= this.x ? 1 : -1;
         if (this.t > this.dur) this.decide();
         break;
+      }
+      case 'loaf': {
+        // tucked-in sleep on a window edge
+        this.pose = 'sleep';
+        this.sy = 1 + 0.02 * Math.sin(this.t * 2);
+        this.fx = 'zzz';
+        if (this.t > this.dur || (this.env.userIdle() < 2 && this.t > 6 && Math.random() < dt * 0.2)) {
+          this.set('stretch', 1.4);
+          this.env.setSleeping(false);
+        }
+        break;
+      }
       case 'stretch': {
         this.pose = 'stand';
         const k = Math.sin(Math.min(1, this.t / this.dur) * Math.PI);
         this.sx = 1 + 0.14 * k;
         this.sy = 1 - 0.12 * k;
         if (this.t > this.dur) this.decide();
+        break;
+      }
+      case 'crouch': {
+        // wiggle before a big jump
+        this.pose = 'stand';
+        this.sx = 1.1 + 0.03 * Math.sin(this.t * 40);
+        this.sy = 0.86;
+        if (this.t > this.dur) {
+          const target = this.plan;
+          this.plan = null;
+          const l = this.env.ledges().find((q) => q.id === target?.ledge);
+          if (!l) {
+            this.set('idle', 1);
+            break;
+          }
+          const tx = clamp(target?.toX ?? (l.x0 + l.x1) / 2, l.x0 + this.catW * 0.4, l.x1 - this.catW * 0.4);
+          this.jumpTo2(tx, l.h, l.id);
+        }
+        break;
+      }
+      case 'peek': {
+        this.pose = 'stand';
+        this.sx = 1 + 0.03 * Math.sin(this.t * 14);
+        this.rot = this.facing * 0.12;
+        if (this.t > this.dur) {
+          // pick a spot below: the ground, or a lower window
+          const S2 = S / 2;
+          const lower = this.env
+            .ledges()
+            .filter((l) => l.id !== this.perch && l.h < this.abs - 30 && this.x + this.facing * 120 * S2 > l.x0 && this.x + this.facing * 120 * S2 < l.x1);
+          lower.sort((a, b) => b.h - a.h);
+          const tx = clamp(this.x + this.facing * rnd(60, 140) * S2, this.catW, W - this.catW);
+          if (lower.length && Math.random() < 0.5) this.jumpTo2(clamp(tx, lower[0].x0 + this.catW * 0.4, lower[0].x1 - this.catW * 0.4), lower[0].h, lower[0].id);
+          else this.jumpTo2(tx, 0, null);
+        }
+        break;
+      }
+      case 'beg': {
+        this.pose = 'sit';
+        this.sy = 1 + 0.03 * Math.sin(this.t * 6);
+        if (cur) this.facing = cur.x >= this.x ? 1 : -1;
+        if (Math.floor(this.t / 1.4) !== Math.floor((this.t - dt) / 1.4)) this.env.sound('meow-small');
+        if (this.t > this.dur) this.set('sit', rnd(3, 6));
+        break;
+      }
+      case 'stalk': {
+        // butt wiggle, then pounce at the cursor
+        this.pose = 'stand';
+        this.sx = 1.12;
+        this.sy = 0.84 + 0.03 * Math.sin(this.t * 30);
+        if (this.t > this.dur) {
+          const c = this.env.cursor();
+          const tx = clamp(c ? c.x : this.stalkX, this.catW, W - this.catW);
+          // land back on the same surface; a pounce is a hop, not a climb
+          this.jump(tx, 0, clamp((c ? c.h : this.stalkH) - this.abs, 30 * S, 120 * S), 0.5);
+          this.env.feed({ happiness: 3, energy: -1 }, 1);
+        }
+        break;
+      }
+      case 'zoomies': {
+        const to = this.plan?.toX ?? this.x;
+        const dir = Math.sign(to - this.x);
+        this.facing = dir >= 0 ? 1 : -1;
+        this.x += dir * Math.min(Math.abs(to - this.x), 190 * S * dt);
+        this.pose = WALK[Math.floor(this.animT * 18) % 4];
+        this.y = Math.abs(Math.sin(this.animT * 18 * Math.PI * 0.5)) * 4 * S;
+        if (Math.random() < dt * 12) this.fx = 'dust';
+        if (Math.abs(to - this.x) < 2) {
+          this.zoomLeft--;
+          if (this.zoomLeft <= 0) {
+            this.y = 0;
+            this.plan = null;
+            this.set('sit', rnd(3, 5));
+            this.env.feed({ energy: -6, happiness: 4 }, 2);
+          } else {
+            this.plan = { mode: 'zoomies', toX: this.x < W / 2 ? rnd(0.65, 0.95) * W : rnd(0.05, 0.35) * W };
+            if (Math.random() < 0.4) this.jump(this.x + this.facing * 30 * S, 0, 30 * S, 0.35);
+          }
+        }
         break;
       }
       case 'walk':
@@ -495,11 +903,25 @@ export class PetSim {
       }
       case 'jump': {
         const k = Math.min(1, this.t / this.dur);
-        this.x = this.jumpFrom.x + (this.jumpTo.x - this.jumpFrom.x) * k;
+        const e = k; // linear x, parabolic y
+        this.x = this.jumpFrom.x + (this.jumpTo.x - this.jumpFrom.x) * e;
         this.y = this.jumpFrom.y + (this.jumpTo.y - this.jumpFrom.y) * k + Math.sin(k * Math.PI) * this.jumpH;
+        this.base = 0;
         this.pose = 'jump';
         this.rot = (k - 0.5) * 0.35 * this.facing;
+        if (k > 0.15 && k < 0.85) this.sy = 1.06;
         if (k >= 1) {
+          // the target window may have moved or closed mid-air
+          const target = this.jumpLedge ? this.env.ledges().find((q) => q.id === this.jumpLedge && this.x >= q.x0 - 6 && this.x <= q.x1 + 6) : null;
+          if (this.jumpLedge && !target) {
+            this.jumpLedge = null;
+            this.vx = (this.jumpTo.x - this.jumpFrom.x) * 0.6;
+            this.vy = 0;
+            this.set('fall');
+            break;
+          }
+          this.landOn(target ? target.id : null, target ? target.h : 0);
+          this.jumpLedge = null;
           const next = this.plan;
           this.plan = null;
           if (next?.mode === 'box') {
@@ -522,24 +944,41 @@ export class PetSim {
         break;
       case 'fall': {
         const g = 2600 * (S / 2);
+        const prev = this.y;
         this.vy -= g * dt;
         this.x += this.vx * dt;
         this.y += this.vy * dt;
         this.vx *= 0.995;
-        const [a, b] = this.bounds();
-        if (this.x < a) {
-          this.x = a;
+        this.base = 0;
+        const m = this.catW / 2 + 4;
+        if (this.x < m) {
+          this.x = m;
           this.vx = Math.abs(this.vx) * 0.5;
           this.env.sound('thud');
         }
-        if (this.x > b) {
-          this.x = b;
+        if (this.x > W - m) {
+          this.x = W - m;
           this.vx = -Math.abs(this.vx) * 0.5;
           this.env.sound('thud');
         }
         this.pose = 'jump';
         if (Math.abs(this.vx) > 40) this.facing = this.vx > 0 ? 1 : -1;
         this.rot = clamp(this.vx * 0.0004, -0.6, 0.6);
+        // land on a window edge on the way down
+        if (this.vy < 0) {
+          for (const l of this.env.ledges()) {
+            if (prev >= l.h - 1 && this.y <= l.h && this.x > l.x0 + 6 && this.x < l.x1 - 6) {
+              this.landOn(l.id, l.h);
+              this.vx = 0;
+              this.vy = 0;
+              this.set('land', 0.32);
+              this.env.sound('land');
+              this.fx = 'dust';
+              break;
+            }
+          }
+          if (this.mode !== 'fall') break;
+        }
         if (this.y <= 0) {
           const impact = -this.vy;
           this.y = 0;
@@ -550,6 +989,7 @@ export class PetSim {
           } else {
             this.vy = 0;
             this.vx = 0;
+            this.landOn(null, 0);
             this.set('land', 0.32);
             this.env.sound('land');
             this.fx = 'dust';
@@ -582,7 +1022,7 @@ export class PetSim {
         if (this.t > this.dur && this.y <= 0) {
           this.y = 0;
           this.vy = 0;
-          this.walkTo(this.x + this.facing * this.env.width() * 0.25, null, true);
+          this.walkTo(this.x + this.facing * W * 0.25, null, true);
         }
         break;
       }
@@ -626,7 +1066,8 @@ export class PetSim {
         this.sy = 1 + 0.025 * Math.sin(this.t * 2.2);
         this.fx = 'zzz';
         const n = this.env.needs();
-        if (this.t > this.dur || (n.energy > 96 && this.t > 8)) {
+        const away = this.env.userIdle() > 300;
+        if ((this.t > this.dur && !away) || (n.energy > 96 && this.t > 8 && !away)) {
           this.y = 0;
           this.env.setSleeping(false);
           this.set('stretch', 1.4);
@@ -686,10 +1127,9 @@ export class PetSim {
           this.pose = cyc < 0.35 ? 'jump' : 'stand';
           this.y = cyc < 0.35 ? Math.sin((cyc / 0.35) * Math.PI) * 10 * S : 0;
           if (cyc < 0.35 && (this.t - dt) % 0.9 > 0.35) {
-            // bat the toy along
             this.hits++;
-            const [a, b] = this.bounds();
-            const nx = clamp(toy.x + this.facing * rnd(30, 90) * S, a, b);
+            const m = this.catW / 2 + 4;
+            const nx = clamp(toy.x + this.facing * rnd(30, 90) * S, m, W - m);
             this.env.moveToy(toy.id, nx, false);
             this.env.sound('pop');
             this.env.feed({ happiness: 2, energy: -1 }, 1);
@@ -711,9 +1151,8 @@ export class PetSim {
           if (toy) {
             const target = toy.x;
             this.jump(target, 0, 70 * S, 0.6);
-            const [a, b] = this.bounds();
-            // the butterfly escapes
-            this.env.moveToy(toy.id, clamp(target + rnd(-1, 1) * 260 * S, a, b), true);
+            const m = this.catW / 2 + 4;
+            this.env.moveToy(toy.id, clamp(target + rnd(-1, 1) * 260 * S, m, W - m), true);
             this.env.feed({ happiness: 5, energy: -2 }, 2);
           } else this.decide();
         }
@@ -736,9 +1175,22 @@ export class PetSim {
       }
     }
 
-    // keep in bounds while grounded
-    const [lo, hi] = this.bounds();
-    if (this.mode !== 'held') this.x = clamp(this.x, lo, Math.max(lo, hi));
+    // keep in bounds while standing on something
+    if (this.grounded() && this.mode !== 'zoomies') {
+      const [lo, hi] = this.bounds();
+      if (this.perch && (this.x < lo - this.catW * 0.25 || this.x > hi + this.catW * 0.25)) this.dropFromHere();
+      else this.x = clamp(this.x, lo, Math.max(lo, hi));
+    } else if (this.mode === 'zoomies') {
+      const m = this.catW / 2 + 4;
+      this.x = clamp(this.x, m, W - m);
+    }
+
+    // riding a window that is being dragged around
+    if (this.rideWobble > 0 && this.grounded()) {
+      this.sx *= 1 + 0.06 * Math.sin(this.t * 40);
+      this.sy *= 1 - 0.05 * Math.sin(this.t * 40);
+      if (!this.mood) this.say('!', 0.6);
+    }
 
     // blinking
     this.blinkIn -= dt;
@@ -752,9 +1204,13 @@ export class PetSim {
       if (!pose.includes('_') && (ANCHORS[pose]?.eyes?.length ?? 0) > 0) pose = `${pose}_blink`;
     }
 
+    const abs = this.abs;
+    const G = Math.max(1, this.env.groundH());
     return {
       x: this.x / W,
-      y: this.y / S, // in sprite pixels, so screens with different cat sizes agree
+      y: abs / S, // in sprite pixels, so screens with different cat sizes agree
+      yh: abs / G, // as a share of the screen height, for heights that are about windows
+      perch: !!this.perch,
       pose,
       frame: 0,
       flip: this.facing < 0,

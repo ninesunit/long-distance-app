@@ -19,6 +19,15 @@ let pendingPage: { page: HubPage; arg?: any } | null = null;
 
 export const DOCK_W = 860;
 export const DOCK_H = 150;
+export const MINI = 84;
+let dockMini = false;
+let hideTimer: NodeJS.Timeout | null = null;
+
+/** Window/taskbar icon (the exe icon is set by the installer; this covers dev and the taskbar). */
+export function appIcon() {
+  const dir = app.isPackaged ? path.join(__dirname, '..', '..', 'renderer') : path.join(app.getAppPath(), 'assets');
+  return path.join(dir, 'icons', 'app.png');
+}
 
 function baseWebPrefs() {
   return {
@@ -28,6 +37,8 @@ function baseWebPrefs() {
     sandbox: true,
     backgroundThrottling: false,
     spellcheck: false,
+    // Audio from the partner (walkie-talkie, music) must start without a click here.
+    autoplayPolicy: 'no-user-gesture-required' as const,
   };
 }
 
@@ -70,6 +81,7 @@ export function createOverlay(): BrowserWindow {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.loadURL(rendererUrl('overlay.html'));
   win.once('ready-to-show', () => win.showInactive());
+  win.webContents.on('render-process-gone', () => !win.isDestroyed() && win.webContents.reload());
   win.on('closed', () => (overlay = null));
   overlay = win;
 
@@ -113,15 +125,26 @@ export function getOverlay() {
 // Dock: the little floating bar of buttons.
 // ---------------------------------------------------------------------------
 
-export function createDock(pos: { x: number | null; y: number | null }): BrowserWindow {
+function onScreen(b: { x: number; y: number; width: number; height: number }) {
+  const d = screen.getDisplayMatching(b).workArea;
+  const x = Math.min(Math.max(b.x, d.x - b.width + 60), d.x + d.width - 60);
+  const y = Math.min(Math.max(b.y, d.y), d.y + d.height - Math.min(b.height, 60));
+  return { ...b, x: Math.round(x), y: Math.round(y) };
+}
+
+export function createDock(pos: { x: number | null; y: number | null; mini?: boolean; mx?: number | null; my?: number | null }): BrowserWindow {
   const wa = screen.getPrimaryDisplay().workArea;
-  const x = pos.x ?? Math.round(wa.x + wa.width / 2 - DOCK_W / 2);
-  const y = pos.y ?? Math.round(wa.y + wa.height - DOCK_H - 6);
-  const win = new BrowserWindow({
-    x,
-    y,
+  dockMini = !!pos.mini;
+  const full = onScreen({
+    x: pos.x ?? Math.round(wa.x + wa.width / 2 - DOCK_W / 2),
+    y: pos.y ?? Math.round(wa.y + wa.height - DOCK_H - 6),
     width: DOCK_W,
     height: DOCK_H,
+  });
+  const mini = onScreen({ x: pos.mx ?? wa.x + wa.width - MINI - 24, y: pos.my ?? wa.y + wa.height - MINI - 24, width: MINI, height: MINI });
+  const b = dockMini ? mini : full;
+  const win = new BrowserWindow({
+    ...b,
     frame: false,
     transparent: true,
     resizable: false,
@@ -138,6 +161,7 @@ export function createDock(pos: { x: number | null; y: number | null }): Browser
   win.setIgnoreMouseEvents(true, { forward: true });
   win.loadURL(rendererUrl('dock.html'));
   win.once('ready-to-show', () => win.showInactive());
+  win.webContents.on('render-process-gone', () => !win.isDestroyed() && win.webContents.reload());
   win.on('closed', () => (dock = null));
   dock = win;
   return win;
@@ -145,6 +169,66 @@ export function createDock(pos: { x: number | null; y: number | null }): Browser
 
 export function getDock() {
   return dock;
+}
+
+export function isDockMini() {
+  return dockMini;
+}
+
+/**
+ * Switch the dock between the full bar and the small floating icon. The icon
+ * sits where the bar's centre was (and the bar grows out of the icon), so the
+ * renderer can animate between them without a visible jump. Returns where the
+ * icon's centre is inside the new window.
+ */
+export function setDockMini(on: boolean): { mini: boolean; ix: number; iy: number } {
+  const d = dock;
+  if (!d || d.isDestroyed()) return { mini: on, ix: 0, iy: 0 };
+  const b = d.getBounds();
+  const cx = b.x + b.width / 2;
+  const cy = on ? b.y + b.height - 40 : b.y + b.height / 2;
+  dockMini = on;
+  if (on) {
+    const nb = onScreen({ x: Math.round(cx - MINI / 2), y: Math.round(cy - MINI / 2), width: MINI, height: MINI });
+    d.setBounds(nb);
+    return { mini: true, ix: MINI / 2, iy: MINI / 2 };
+  }
+  const nb = onScreen({ x: Math.round(cx - DOCK_W / 2), y: Math.round(cy - (DOCK_H - 40)), width: DOCK_W, height: DOCK_H });
+  d.setBounds(nb);
+  return { mini: false, ix: cx - nb.x, iy: cy - nb.y };
+}
+
+// Dragging: the main process follows the cursor itself, so the window keeps up
+// with the mouse instead of trailing behind a stream of renderer messages.
+let dragTimer: NodeJS.Timeout | null = null;
+let dragInfo: { ox: number; oy: number; sx: number; sy: number; moved: number } | null = null;
+
+export function dockDragStart() {
+  const d = dock;
+  if (!d || d.isDestroyed()) return;
+  const p = screen.getCursorScreenPoint();
+  const [x, y] = d.getPosition();
+  dragInfo = { ox: p.x - x, oy: p.y - y, sx: p.x, sy: p.y, moved: 0 };
+  if (dragTimer) clearInterval(dragTimer);
+  const { width, height } = d.getBounds();
+  dragTimer = setInterval(() => {
+    if (!dock || dock.isDestroyed() || !dragInfo) return dockDragEnd();
+    const c = screen.getCursorScreenPoint();
+    dragInfo.moved = Math.max(dragInfo.moved, Math.hypot(c.x - dragInfo.sx, c.y - dragInfo.sy));
+    dock.setBounds({ x: c.x - dragInfo.ox, y: c.y - dragInfo.oy, width, height });
+  }, 8);
+}
+
+export function dockDragEnd(): { moved: number; x: number; y: number } {
+  if (dragTimer) clearInterval(dragTimer);
+  dragTimer = null;
+  const moved = dragInfo?.moved ?? 0;
+  dragInfo = null;
+  const d = dock;
+  if (!d || d.isDestroyed()) return { moved, x: 0, y: 0 };
+  const b = onScreen(d.getBounds());
+  d.setBounds(b);
+  return { moved, x: b.x, y: b.y };
 }
 
 export function setDockInteractive(on: boolean) {
@@ -164,31 +248,47 @@ export function toggleDock() {
 
 export function createHub(): BrowserWindow {
   const wa = screen.getPrimaryDisplay().workArea;
-  const w = Math.min(1040, wa.width - 40);
-  const h = Math.min(700, wa.height - 40);
+  const w = Math.min(920, wa.width - 40);
+  const h = Math.min(610, wa.height - 40);
   const win = new BrowserWindow({
     width: w,
     height: h,
     x: Math.round(wa.x + (wa.width - w) / 2),
     y: Math.round(wa.y + (wa.height - h) / 2 - 20),
-    minWidth: 820,
-    minHeight: 560,
+    minWidth: 740,
+    minHeight: 500,
     frame: false,
     transparent: true,
     show: false,
     skipTaskbar: false,
     title: 'Long Distance',
     backgroundColor: '#00000000',
-    icon: app.isPackaged ? undefined : path.join(app.getAppPath(), 'build', 'icon.ico'),
+    icon: appIcon(),
     webPreferences: baseWebPrefs(),
   });
+  // Everything inside is laid out for a roomier window; shrink it to match.
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(0.88));
   win.loadURL(rendererUrl('hub.html'));
   win.on('close', (e) => {
     if (!(app as any).isQuitting) {
       e.preventDefault();
       win.webContents.send('hub:closing');
-      setTimeout(() => !win.isDestroyed() && win.hide(), 180);
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        if (!win.isDestroyed()) win.hide();
+      }, 180);
     }
+  });
+  // If the page ever crashes or hangs, bring it back instead of leaving a blank window.
+  win.webContents.on('render-process-gone', () => {
+    if (!win.isDestroyed()) win.webContents.reload();
+  });
+  win.on('unresponsive', () => {
+    setTimeout(() => !win.isDestroyed() && win.webContents.reload(), 4000);
+  });
+  win.webContents.on('did-fail-load', (_e, code) => {
+    if (code !== -3) setTimeout(() => !win.isDestroyed() && win.loadURL(rendererUrl('hub.html')), 800);
   });
   win.on('closed', () => (hub = null));
   win.webContents.on('did-finish-load', () => {
@@ -202,12 +302,14 @@ export function openHub(page: HubPage = 'home', arg?: any) {
   if (!hub || hub.isDestroyed()) createHub();
   pendingPage = { page, arg };
   const h = hub!;
+  if (hideTimer) {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
   if (!h.webContents.isLoading()) h.webContents.send('hub:open', pendingPage);
   if (h.isMinimized()) h.restore();
-  if (!h.isVisible()) {
-    h.show();
-    h.webContents.send('hub:shown');
-  }
+  if (!h.isVisible()) h.show();
+  h.webContents.send('hub:shown');
   h.focus();
 }
 

@@ -43,8 +43,13 @@ const api = {
 
   // windows
   dockInteractive: (on: boolean) => ipcRenderer.send('win:dock-interactive', on),
-  dockMove: (dx: number, dy: number) => ipcRenderer.send('win:dock-move', dx, dy),
-  dockMoved: () => ipcRenderer.send('win:dock-moved'),
+  dockDragStart: () => ipcRenderer.send('win:dock-drag-start'),
+  dockDragEnd: (): Promise<{ moved: number; x: number; y: number }> => ipcRenderer.invoke('win:dock-drag-end'),
+  dockMini: (on: boolean): Promise<{ mini: boolean; ix: number; iy: number }> => ipcRenderer.invoke('win:dock-mini', on),
+  dockState: (): Promise<{ mini: boolean }> => ipcRenderer.invoke('win:dock-state'),
+  desk: () => ipcRenderer.invoke('desk:get'),
+  onDesk: (fn: Fn) => on('desk', fn),
+  logError: (where: string, msg: string) => ipcRenderer.send('log:error', where, msg),
   toggleDock: () => ipcRenderer.send('win:toggle-dock'),
   hub: (action: 'hide' | 'minimize' | 'maximize') => ipcRenderer.send('win:hub', action),
   onHubOpen: (fn: Fn) => on('hub:open', fn),
@@ -88,6 +93,8 @@ const api = {
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.send('update:download'),
   installUpdate: () => ipcRenderer.send('update:install'),
+  updateState: () => ipcRenderer.invoke('update:state'),
+  onUpdateState: (fn: Fn) => on('update:state', fn),
   onUpdate: (fn: Fn) => {
     const offs = ['available', 'none', 'progress', 'downloaded', 'error'].map((k) => on(`update:${k}`, (p: any) => fn(k, p)));
     return () => offs.forEach((o) => o());
