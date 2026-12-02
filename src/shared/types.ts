@@ -1,167 +1,301 @@
-export type StatusValue = 'busy' | 'free' | 'missing_you';
-export type BroadcastEventType = 'lamp_update' | 'pet_interaction' | 'note_sent' | 'status_changed';
+// Shared types for the main process, preload and renderers.
 
-export interface ToastPayload {
+// ---------------------------------------------------------------------------
+// Persistent, synced records
+// ---------------------------------------------------------------------------
+
+export type Collection =
+  | 'people' // one per device: name, status, mood
+  | 'couple' // id "main": anniversary, next date, couple settings
+  | 'pet' // id "main": the shared cat
+  | 'toys' // stickers/toys placed on the desktop
+  | 'notes' // letters (incl. "open when" letters)
+  | 'photos' // photobooth gallery
+  | 'songs' // shared music library
+  | 'doodles' // shared doodle board snapshots
+  | 'answers' // daily question answers, id "<day>:<deviceId>"
+  | 'dates' // countdowns / plans
+  | 'milestones'; // memories timeline entries
+
+export const COLLECTIONS: Collection[] = [
+  'people',
+  'couple',
+  'pet',
+  'toys',
+  'notes',
+  'photos',
+  'songs',
+  'doodles',
+  'answers',
+  'dates',
+  'milestones',
+];
+
+export interface Rec<T = any> {
+  col: Collection;
   id: string;
-  type: 'note' | 'pet' | 'status';
-  title: string;
-  message?: string;
-  emoji?: string;
+  data: T;
+  hlc: string; // hybrid logical clock stamp of this version
+  origin: string; // deviceId that wrote this version
+  deleted?: boolean;
 }
 
-export interface LampEvent {
-  intensity: number; // 0 - 1
-  holderId: string;
-}
+export type StatusValue = 'free' | 'busy' | 'missing' | 'sleeping' | 'away';
 
-export interface PetEvent {
-  interactionType: 'feed' | 'pet';
-  actorId: string;
-}
-
-export interface Profile {
-  id: string;
-  display_name: string;
-  partner_id: string | null;
-  pairing_code: string;
-  created_at: string;
-}
-
-export interface PairResult {
-  success: boolean;
-  error?: string;
-  partner_name?: string;
-}
-
-export interface LampBroadcastPayload {
-  intensity: number; // 0 - 1
-  holderId: string;
-}
-
-export interface PetBroadcastPayload {
-  interactionType: 'feed' | 'pet';
-  actorId: string;
-  actorName: string;
-}
-
-export interface NoteBroadcastPayload {
-  id: string;
-  content: string;
-  senderId: string;
-  senderName: string;
-}
-
-export interface StatusBroadcastPayload {
+export interface Person {
+  name: string;
   status: StatusValue;
-  userId: string;
+  statusAt: number;
+  mood?: string | null; // one of MOODS ids
+  moodAt?: number;
+  accent?: string; // personal accent colour
 }
 
-export interface MusicBroadcastPayload {
-  songId: string | null;
-  isPlaying: boolean;
-  positionSeconds: number;
-  actorId: string;
+export interface CoupleInfo {
+  anniversary?: string | null; // YYYY-MM-DD
+  since?: number; // first paired timestamp
 }
 
-export interface NoteDeletedPayload {
-  noteId: string;
-}
-
-export interface PetPositionPayload {
-  x: number;
-  y: number;
-  facingLeft: boolean;
-  // 'drag' | 'fall' | 'fling' are "hands-on" states — receiving one means the
-  // partner is actively manipulating the cat, so the other side yields control.
-  state: 'roam' | 'run' | 'jump' | 'drag' | 'fall' | 'fling' | 'idle' | 'sleep';
-  actorId: string;
-}
-
-// A toy body (yarn etc.) being moved — by the cat swatting it or a user dragging
-// it. Normalized coords, broadcast only WHILE the toy is in motion (throttled),
-// so the partner's identical toy tracks it. Persisted to the pin only on settle.
-export interface ToyTransformPayload {
-  pinId: string;
-  x: number; // normalized 0..1
-  y: number; // normalized 0..1
-  settled: boolean; // final frame — the partner should stop and rest the toy
-  actorId: string;
-}
-
-// Photobooth: "snap on 3" — the presser broadcasts a shared start time so both
-// clients run the identical countdown and capture at the same instant.
-export interface PhotoSnapPayload {
-  startAt: number; // epoch ms when the countdown began
-  actorId: string;
-}
-
-// A sandbox reaction the cat plays (eat / warm / trap / …). Broadcast by the
-// authority so BOTH partners see the same sprite change + hear the same SFX,
-// not just the client that happens to drive the cat.
-export interface PetReactionPayload {
-  action: string; // CatAction ('eat' | 'warm' | 'inspect' | …)
-  sprite: string | null; // sprite override to show
-  trap: boolean; // true = lock into the pose until the sticker is removed
-  pinId: string | null; // the trapping sticker (for traps)
-  arriveMs: number; // how long a non-trap reaction lasts
-  bubble: string; // status bubble text ("Kitty ate the 🍣")
-  emoji: string; // the sticker emoji (for SFX)
-  actorId: string;
-}
-
-export interface NeedsBroadcastPayload {
-  fullness: number;
-  happiness: number;
-  energy: number;
+export interface Needs {
+  fullness: number; // 0..100
   thirst: number;
-  experience: number;
-  stage: number;
-  updatedAt: string;
-  actorId: string;
+  energy: number;
+  happiness: number;
+  at: number; // ms timestamp these values were computed at
 }
 
-// Laser prank: normalized cursor coords broadcast so the partner's cat chases
-// the dot. High-frequency → Broadcast only, never the DB.
-export interface LaserPayload {
-  x: number; // normalized 0..1
-  y: number; // normalized 0..1
-  active: boolean;
-  actorId: string;
+export interface PetData {
+  name: string;
+  accessory: string | null;
+  xp: number;
+  needs: Needs;
+  born: number;
 }
 
-// Wardrobe: which accessory the cat is wearing. Low-frequency (a click), synced
-// live via Broadcast and persisted once to the pets row.
-export interface WardrobePayload {
-  accessory: string | null; // accessory id, or null = bare
-  actorId: string;
+export type ToyKind =
+  | 'sushi'
+  | 'cupcake'
+  | 'milk'
+  | 'fish'
+  | 'campfire'
+  | 'pillow'
+  | 'flower'
+  | 'yarn'
+  | 'butterfly'
+  | 'mouse'
+  | 'box'
+  | 'cucumber'
+  | 'splash'
+  | 'plant'
+  | 'lamp'
+  | 'heart';
+
+export interface Toy {
+  kind: ToyKind;
+  x: number; // normalized 0..1 of work-area width
+  y: number; // normalized 0..1 of work-area height (bottom anchor)
+  permanent: boolean;
+  by: string;
+  at: number;
+  uses?: number;
 }
 
-// A photobooth polaroid floating on the desktop. The image is a small
-// compressed data URL sent once on creation (well under the broadcast size
-// limit); subsequent drags send position only. Never touches the DB.
-export interface PolaroidPayload {
-  id: string;
-  dataUrl?: string; // present only on creation
-  x: number; // normalized 0..1
-  y: number;
-  remove?: boolean;
-  actorId: string;
+export interface Note {
+  text: string;
+  by: string;
+  at: number;
+  paper: string; // paper style id
+  openAt?: number | null; // "open when" letters unlock at this time
+  openHint?: string | null; // e.g. "Open when you miss me"
+  seenAt?: number | null;
+  pinned?: boolean;
 }
 
-// WebRTC signaling relayed over the couple channel (Supabase is ONLY the
-// signaling path — the actual audio/video is peer-to-peer, never through the DB).
-export interface RtcSignalPayload {
-  kind: 'offer' | 'answer' | 'ice' | 'bye';
-  data: unknown; // SDP or ICE candidate
-  purpose: 'walkie' | 'photobooth';
-  fromId: string;
+export interface Photo {
+  blob: string; // "<sha256>.<ext>"
+  by: string;
+  at: number;
+  caption?: string;
+  w: number;
+  h: number;
+  frame?: string;
 }
 
-// "Treat Catch" mini-game. In both Solo and Versus each player runs their own
-// board locally, so the only thing that crosses the wire is match control +
-// live scores. Discriminated on `kind`.
-export type GameSignal =
-  | { kind: 'versus_ready'; actorId: string } // in the versus lobby, heartbeat
-  | { kind: 'versus_go'; startAt: number; roundSeconds: number; hostId: string }
-  | { kind: 'score'; score: number; finished: boolean; actorId: string }
-  | { kind: 'cancel'; actorId: string };
+export interface Song {
+  title: string;
+  artist?: string;
+  blob?: string; // local audio file
+  youtube?: string; // youtube video id
+  by: string;
+  at: number;
+}
+
+export interface Doodle {
+  blob: string;
+  by: string;
+  at: number;
+  title?: string;
+}
+
+export interface Answer {
+  day: string; // YYYY-MM-DD
+  q: number; // question index
+  text: string;
+  by: string;
+  at: number;
+}
+
+export interface DatePlan {
+  title: string;
+  at: number; // timestamp of the date
+  by: string;
+  createdAt: number;
+  place?: string;
+}
+
+export interface Milestone {
+  title: string;
+  at: number;
+  by: string;
+  kind: 'custom' | 'first' | 'anniversary' | 'trip';
+}
+
+// ---------------------------------------------------------------------------
+// Live (ephemeral) messages between partners. Never persisted.
+// ---------------------------------------------------------------------------
+
+export interface PetSnap {
+  x: number; // normalized centre x (0..1 of work area width)
+  y: number; // px above ground, normalized by work area height
+  pose: string; // sprite id
+  frame: number;
+  flip: boolean;
+  rot: number;
+  sx: number;
+  sy: number;
+  mood: string; // emote id shown above the cat or ''
+  fx?: string; // transient effect id
+  t: number; // sender time
+}
+
+export type LiveMsg =
+  | { t: 'pet'; s: PetSnap; seq: number }
+  | { t: 'pet-grab'; on: boolean; by: string }
+  | { t: 'pet-drag'; x: number; y: number; vx: number; vy: number; by: string }
+  | { t: 'pet-act'; act: string; by: string; arg?: any }
+  | { t: 'laser'; on: boolean; x: number; y: number; by: string }
+  | { t: 'tap'; by: string; kind: 'think' | 'kiss' | 'hug' | 'boop' }
+  | { t: 'hold'; on: boolean; by: string }
+  | { t: 'music'; songId: string | null; playing: boolean; pos: number; sentAt: number; by: string; vol?: number }
+  | { t: 'ambience'; id: string | null; vol: number; lamp: number; by: string }
+  | { t: 'doodle'; op: 'stroke' | 'clear' | 'cursor'; data: any; by: string }
+  | { t: 'toy-move'; id: string; x: number; y: number; by: string }
+  | { t: 'toy-fx'; id: string; fx: string }
+  | { t: 'polaroid'; photoId: string; by: string }
+  | { t: 'walkie'; on: boolean; by: string }
+  | { t: 'cam'; on: boolean; by: string }
+  | { t: 'cam-shot'; by: string; at: number }
+  | { t: 'game'; game: string; data: any; by: string }
+  | { t: 'presence'; page: string | null; by: string }
+  | { t: 'goodnight'; by: string };
+
+/** Binary live payload kinds (audio / video frames). */
+export type LiveBinKind = 'walkie-pcm' | 'cam-jpeg';
+
+// ---------------------------------------------------------------------------
+// Network / pairing status
+// ---------------------------------------------------------------------------
+
+export type NetMode = 'tailnet' | 'direct';
+
+export interface NetStatus {
+  mode: NetMode;
+  paired: boolean;
+  tailnet: {
+    state: 'off' | 'starting' | 'needs-key' | 'needslogin' | 'running' | 'error' | string;
+    ip?: string;
+    dns?: string;
+    error?: string;
+    partnerOnline?: boolean;
+    partnerDirect?: boolean;
+  };
+  link: 'idle' | 'connecting' | 'connected';
+  rtt?: number;
+  partnerName?: string;
+  partnerId?: string;
+  lastSeen?: number; // last time the partner was connected
+  syncing?: boolean;
+  pendingBlobs?: number;
+}
+
+export interface Identity {
+  deviceId: string;
+  name: string;
+  partnerId: string | null;
+  partnerName: string | null;
+  isHost: boolean;
+}
+
+export interface Prefs {
+  catSize: number; // 0.6 .. 1.8
+  volume: number; // master 0..1
+  sfx: number;
+  music: number;
+  ambience: number;
+  reduceMotion: boolean;
+  dock: { x: number | null; y: number | null; edge: 'bottom' | 'right' };
+  launchAtLogin: boolean;
+  micId?: string;
+  speakerId?: string;
+  camId?: string;
+  laserHotkey: string;
+  walkieHotkey: string;
+}
+
+export const DEFAULT_PREFS: Prefs = {
+  catSize: 1,
+  volume: 0.8,
+  sfx: 0.8,
+  music: 0.7,
+  ambience: 0.5,
+  reduceMotion: false,
+  dock: { x: null, y: null, edge: 'bottom' },
+  launchAtLogin: true,
+  laserHotkey: 'CommandOrControl+Alt+L',
+  walkieHotkey: 'CommandOrControl+Alt+T',
+};
+
+export type HubPage =
+  | 'home'
+  | 'cat'
+  | 'letters'
+  | 'music'
+  | 'photos'
+  | 'doodle'
+  | 'daily'
+  | 'dates'
+  | 'memories'
+  | 'games'
+  | 'settings';
+
+/** Local (same computer) messages between windows. */
+export type BusMsg =
+  | { t: 'open'; page: HubPage; arg?: any }
+  | { t: 'overlay-interactive'; on: boolean }
+  | { t: 'spawn-toy'; kind: string }
+  | { t: 'laser-local'; on: boolean }
+  | { t: 'walkie-local'; on: boolean }
+  | { t: 'prefs'; prefs: Prefs }
+  | { t: 'toast'; title: string; body?: string; icon?: string }
+  | { t: 'show-polaroid'; photoId: string }
+  | { t: 'note-arrived'; id: string }
+  | { t: 'sfx'; id: string }
+  | { t: 'cat-say'; text: string };
+
+export interface ImportProgress {
+  stage: string;
+  done: number;
+  total: number;
+  error?: string;
+  finished?: boolean;
+}

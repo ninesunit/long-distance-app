@@ -5,7 +5,7 @@ import path from 'path';
 export default defineConfig({
   root: path.resolve(__dirname, 'src/renderer'),
   envDir: path.resolve(__dirname),
-  publicDir: path.resolve(__dirname, 'src/renderer/assets'),
+  publicDir: path.resolve(__dirname, 'assets'),
   base: './',
   plugins: [react()],
   resolve: {
@@ -17,23 +17,19 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, 'dist/renderer'),
     emptyOutDir: true,
+    target: 'chrome126',
     rollupOptions: {
       input: {
+        hub: path.resolve(__dirname, 'src/renderer/hub.html'),
         dock: path.resolve(__dirname, 'src/renderer/dock.html'),
-        pet: path.resolve(__dirname, 'src/renderer/pet.html'),
-        petOverlay: path.resolve(__dirname, 'src/renderer/pet-overlay.html'),
-        note: path.resolve(__dirname, 'src/renderer/note.html'),
-        lamp: path.resolve(__dirname, 'src/renderer/lamp.html'),
-        settings: path.resolve(__dirname, 'src/renderer/settings.html'),
-        game: path.resolve(__dirname, 'src/renderer/game.html'),
-        photobooth: path.resolve(__dirname, 'src/renderer/photobooth.html'),
-        walkie: path.resolve(__dirname, 'src/renderer/walkie.html'),
-        toast: path.resolve(__dirname, 'src/renderer/toast.html'),
+        overlay: path.resolve(__dirname, 'src/renderer/overlay.html'),
       },
     },
   },
-  server: {
-    port: 5173,
-    strictPort: true,
+  server: { port: 5173, strictPort: true },
+  test: {
+    root: path.resolve(__dirname),
+    include: ['src/**/*.test.ts'],
+    environment: 'node',
   },
-});
+} as any);
