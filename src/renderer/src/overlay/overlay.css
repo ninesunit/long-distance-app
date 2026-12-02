@@ -1,0 +1,233 @@
+.ov {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+.ov-canvas {
+  position: absolute;
+  inset: 0;
+  image-rendering: pixelated;
+}
+.ov [data-hit] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.ov-nametag {
+  position: absolute;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  box-shadow: 0 3px 0 var(--ink);
+  border-radius: 10px;
+  padding: 4px 10px 5px;
+  font-family: var(--font-display);
+  font-size: 14px;
+  text-align: center;
+  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.ov-nametag span {
+  font-family: var(--font);
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.ov-toasts {
+  position: absolute;
+  right: 22px;
+  top: 22px;
+  width: 330px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ov-toast {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px 14px;
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  box-shadow: 0 4px 0 var(--ink), 0 14px 30px -10px rgba(42, 20, 56, 0.35);
+  overflow: hidden;
+}
+.ov-toast:hover {
+  background: var(--panel-2);
+}
+.ov-toast-icon {
+  width: 36px;
+  height: auto;
+  flex: none;
+}
+.ov-toast-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  line-height: 1.2;
+}
+.ov-toast-body {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ov-toast-timer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--rose);
+  transform-origin: left;
+}
+
+.ov-envelope {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.ov-envelope img {
+  width: 72px;
+  filter: drop-shadow(0 4px 0 rgba(42, 20, 56, 0.25));
+}
+.ov-envelope span {
+  font-family: var(--font-display);
+  font-size: 12px;
+  background: var(--rose);
+  color: #fff;
+  padding: 1px 9px 2px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+}
+
+.ov-polaroid {
+  position: absolute;
+  width: 180px;
+  padding: 10px 10px 8px;
+  background: #fffdf8;
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  box-shadow: 0 5px 0 var(--ink-20), 0 18px 30px -10px rgba(0, 0, 0, 0.35);
+}
+.ov-polaroid img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border: 1px solid var(--ink-12);
+  display: block;
+}
+.ov-polaroid div {
+  font-family: var(--font-display);
+  font-size: 13px;
+  text-align: center;
+  padding-top: 6px;
+  color: var(--ink);
+}
+
+.ov-banner {
+  position: absolute;
+  left: 50%;
+  bottom: 150px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 4px 0 var(--ink);
+  font-weight: 800;
+  white-space: nowrap;
+}
+.ov-banner img {
+  width: 26px;
+}
+.ov-banner.together {
+  background: var(--rose);
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 17px;
+}
+
+.ov-laser-hint {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  box-shadow: 0 3px 0 var(--ink);
+  border-radius: 999px;
+  padding: 7px 16px;
+  font-weight: 700;
+  font-size: 13px;
+}
+.laser-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff3b47;
+  box-shadow: 0 0 10px 3px rgba(255, 59, 71, 0.6);
+}
+
+.ov-levelup {
+  position: absolute;
+  left: 50%;
+  top: 28%;
+  translate: -50% 0;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  background: var(--butter);
+  border: 3px solid var(--ink);
+  box-shadow: 0 6px 0 var(--ink);
+  border-radius: 18px;
+  padding: 16px 22px;
+}
+.ov-levelup img {
+  width: 54px;
+}
+.ov-levelup b {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 24px;
+}
+.ov-levelup span {
+  font-weight: 700;
+  color: #5c4415;
+}
+
+.ov-goodnight {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 0%, rgba(30, 20, 60, 0.45), transparent 60%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 70px;
+  gap: 10px;
+}
+.ov-goodnight img {
+  width: 80px;
+  filter: drop-shadow(0 0 20px rgba(255, 217, 125, 0.7));
+}
+.ov-goodnight div {
+  font-family: var(--font-display);
+  font-size: 22px;
+  color: #fff6d8;
+  text-shadow: 0 2px 0 var(--ink);
+}

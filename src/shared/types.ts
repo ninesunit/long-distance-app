@@ -56,6 +56,24 @@ export interface CoupleInfo {
   since?: number; // first paired timestamp
 }
 
+/** couple/player: shared music state, followed by both computers. */
+export interface PlayerState {
+  songId: string | null;
+  playing: boolean;
+  pos: number; // seconds at time `at`
+  at: number; // ms timestamp
+  by: string;
+  shuffle?: boolean;
+}
+
+/** couple/room: shared ambience + lamp glow. */
+export interface RoomState {
+  ambience: string | null;
+  ambVol: number;
+  lamp: number; // 0..1 warm glow on both desktops
+  by: string;
+}
+
 export interface Needs {
   fullness: number; // 0..100
   thirst: number;
@@ -290,7 +308,12 @@ export type BusMsg =
   | { t: 'show-polaroid'; photoId: string }
   | { t: 'note-arrived'; id: string }
   | { t: 'sfx'; id: string }
-  | { t: 'cat-say'; text: string };
+  | { t: 'cat-say'; text: string }
+  | { t: 'tap-local'; kind: 'think' | 'kiss' | 'hug' | 'boop' | 'goodnight' }
+  | { t: 'hold-local'; on: boolean }
+  | { t: 'player'; cmd: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'seek' | 'song'; arg?: any }
+  | { t: 'player-state'; time: number; duration: number; songId: string | null; playing: boolean; level: number }
+  | { t: 'walkie-state'; tx: boolean; rx: boolean };
 
 export interface ImportProgress {
   stage: string;

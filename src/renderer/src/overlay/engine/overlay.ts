@@ -1,0 +1,815 @@
+// The desktop overlay engine: draws the cat, toys, laser and effects on a
+// transparent full-screen canvas, runs the cat simulation when this computer
+// is the authority, mirrors the partner's simulation otherwise, and handles
+// petting, dragging and throwing.
+
+import type { LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
+import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef } from '../../lib/sprites';
+import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
+import { ld, sendLive } from '../../lib/api';
+import { play } from '../../lib/sfx';
+import { PetSim, type ToyView } from './sim';
+import { Particles } from './fx';
+
+export interface ScreenInfo {
+  bounds: { x: number; y: number; width: number; height: number };
+  workArea: { x: number; y: number; width: number; height: number };
+  scale: number;
+}
+
+interface ToyDisplay {
+  id: string;
+  kind: ToyKind;
+  x: number; // px, eased
+  tx: number; // px target
+  y: number; // drop-in offset (px above ground)
+  vy: number;
+  pop: number;
+  rec: Toy;
+  dragging: boolean;
+  removing: number; // >0 when animating out
+}
+
+export interface EngineCallbacks {
+  toast: (t: { title: string; body?: string; icon?: string; page?: string }) => void;
+  catHover: (info: { x: number; y: number; name: string } | null) => void;
+  levelUp: (lvl: number) => void;
+}
+
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+
+export class OverlayEngine {
+  private ctx: CanvasRenderingContext2D;
+  private off = document.createElement('canvas');
+  private offCtx: CanvasRenderingContext2D;
+  sim: PetSim;
+  fx = new Particles();
+  screen: ScreenInfo = {
+    bounds: { x: 0, y: 0, width: innerWidth, height: innerHeight },
+    workArea: { x: 0, y: 0, width: innerWidth, height: innerHeight - 40 },
+    scale: devicePixelRatio,
+  };
+  catSize = 1;
+  me = '';
+  partnerId: string | null = null;
+  connected = false;
+  grabber: string | null = null;
+  private wasAuthority = true;
+  private snap: PetSnap | null = null; // latest snapshot (own or partner's)
+  private view = { x: 300, y: 0 }; // rendered position (eased on follower)
+  pet: PetData = DEFAULT_PET;
+  private petRecSeen = false;
+  private needs = DEFAULT_PET.needs;
+  private sleeping = false;
+  private dirtyNeeds = 0;
+  private lastPersist = 0;
+  toys = new Map<string, ToyDisplay>();
+  private localLaser: { x: number; y: number } | null = null;
+  private remoteLaser: { x: number; y: number; t: number } | null = null;
+  private laserTrail: { x: number; y: number; t: number }[] = [];
+  private lastLaserSend = 0;
+  musicOn = false;
+  lamp = 0;
+  private lampShown = 0;
+  myHold = false;
+  partnerHold = false;
+  private togetherT = 0;
+  private lastSnapSend = 0;
+  private seq = 0;
+  private last = performance.now();
+  private raf = 0;
+  private hoverCat = false;
+  private interactive = false;
+  private drag: { kind: 'cat' | 'toy'; id?: string; ox: number; oy: number; sx: number; sy: number; t0: number; moved: boolean; hist: { x: number; y: number; t: number }[] } | null = null;
+  private lastDragSend = 0;
+  private catBox = { x: 0, y: 0, w: 0, h: 0 };
+  private glowT = 0;
+  private boxToyHidden: string | null = null;
+  private lastLevel = 1;
+
+  constructor(private canvas: HTMLCanvasElement, private cb: EngineCallbacks) {
+    this.ctx = canvas.getContext('2d')!;
+    this.offCtx = this.off.getContext('2d')!;
+    this.off.width = 96;
+    this.off.height = 80;
+    this.sim = new PetSim({
+      width: () => this.W,
+      scale: () => this.S,
+      toys: () => this.toyViews(),
+      laser: () => this.laserTarget(),
+      needs: () => this.needs,
+      musicOn: () => this.musicOn,
+      sound: (id) => this.sound(id),
+      consumeToy: (id) => this.removeToy(id, true),
+      moveToy: (id, x, final) => this.moveToy(id, x, final),
+      feed: (d, xp) => this.feed(d, xp),
+      setSleeping: (on) => (this.sleeping = on),
+    });
+    this.resize();
+    this.raf = requestAnimationFrame(this.tick);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+  }
+
+  // ---------------------------------------------------------------------------
+  // geometry
+  // ---------------------------------------------------------------------------
+
+  get W() {
+    return this.screen.bounds.width;
+  }
+  get H() {
+    return this.screen.bounds.height;
+  }
+  get groundY() {
+    const b = this.screen.bounds;
+    const wa = this.screen.workArea;
+    return wa.y + wa.height - b.y;
+  }
+  get S() {
+    return 2 * this.catSize;
+  }
+
+  setScreen(s: ScreenInfo) {
+    this.screen = s;
+    this.resize();
+  }
+
+  resize() {
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = Math.round(this.W * dpr);
+    this.canvas.height = Math.round(this.H * dpr);
+    this.canvas.style.width = `${this.W}px`;
+    this.canvas.style.height = `${this.H}px`;
+  }
+
+  get authority(): boolean {
+    if (this.grabber) return this.grabber === this.me;
+    if (!this.connected || !this.partnerId) return true;
+    return this.me < this.partnerId;
+  }
+
+  // ---------------------------------------------------------------------------
+  // data in
+  // ---------------------------------------------------------------------------
+
+  setPet(rec: Rec<PetData> | undefined) {
+    if (!rec) return;
+    const prevAcc = this.pet.accessory;
+    this.pet = rec.data;
+    if (!this.petRecSeen || rec.origin !== this.me || !this.authority) {
+      // take the stored needs as truth (partner's write or first load)
+      this.needs = currentNeeds(rec.data.needs, Date.now(), false);
+    }
+    if (this.petRecSeen && prevAcc !== rec.data.accessory) {
+      this.fx.emit('sparkle', this.view.x, this.groundY - 40 * this.S, 10, { spread: 3 });
+      play('sparkle');
+    }
+    this.petRecSeen = true;
+    this.lastLevel = level(rec.data.xp);
+  }
+
+  setToys(recs: Rec<Toy>[]) {
+    const now = Date.now();
+    const seen = new Set<string>();
+    for (const r of recs) {
+      seen.add(r.id);
+      const ex = this.toys.get(r.id);
+      const tx = r.data.x * this.W;
+      if (ex) {
+        ex.rec = r.data;
+        if (!ex.dragging) ex.tx = tx;
+        ex.removing = 0;
+      } else {
+        const fresh = now - r.data.at < 5000;
+        this.toys.set(r.id, {
+          id: r.id,
+          kind: r.data.kind,
+          x: tx,
+          tx,
+          y: fresh ? this.groundY + 40 : 0,
+          vy: 0,
+          pop: fresh ? 0 : 1,
+          rec: r.data,
+          dragging: false,
+          removing: 0,
+        });
+        if (fresh) play('pop');
+      }
+    }
+    for (const [id, t] of this.toys) {
+      if (!seen.has(id) && !t.removing) {
+        t.removing = 0.001;
+        this.fx.emit('dust', t.x, this.groundY - 6, 8, { speed: 1.4 });
+      }
+    }
+  }
+
+  private toyViews(): ToyView[] {
+    const out: ToyView[] = [];
+    for (const t of this.toys.values()) if (!t.removing && !t.dragging) out.push({ id: t.id, kind: t.kind, x: t.x, permanent: t.rec.permanent });
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // authority-side effects
+  // ---------------------------------------------------------------------------
+
+  private feed(d: { fullness?: number; thirst?: number; energy?: number; happiness?: number }, xp: number) {
+    this.needs = bump(currentNeeds(this.needs, Date.now(), this.sleeping), d);
+    this.pet = { ...this.pet, xp: this.pet.xp + xp };
+    this.dirtyNeeds++;
+  }
+
+  private persistPet(force = false) {
+    if (!this.authority) return;
+    const now = Date.now();
+    if (!force && now - this.lastPersist < 60_000 && this.dirtyNeeds === 0) return;
+    if (!force && this.dirtyNeeds > 0 && now - this.lastPersist < 4000) return;
+    this.lastPersist = now;
+    this.dirtyNeeds = 0;
+    const needs = currentNeeds(this.needs, now, this.sleeping);
+    this.needs = needs;
+    const lvl = level(this.pet.xp);
+    if (lvl > this.lastLevel) {
+      this.lastLevel = lvl;
+      this.cb.levelUp(lvl);
+    }
+    ld.patch('pet', 'main', { needs, xp: this.pet.xp }, DEFAULT_PET);
+  }
+
+  private removeToy(id: string, eaten: boolean) {
+    const t = this.toys.get(id);
+    if (t && eaten) this.fx.emit('crumb', t.x, this.groundY - 8, 12);
+    ld.del('toys', id);
+  }
+
+  private moveToy(id: string, x: number, final: boolean) {
+    const t = this.toys.get(id);
+    if (!t) return;
+    t.tx = x;
+    sendLive({ t: 'toy-move', id, x: x / this.W, y: 0, by: this.me });
+    if (final) ld.patch('toys', id, { x: x / this.W });
+  }
+
+  private sound(id: string) {
+    switch (id) {
+      case 'meow':
+        return play('meow', 300);
+      case 'meow-small':
+        return play('meow', 300, 'small');
+      case 'meow-happy':
+        return play('meow', 300, 'happy');
+      case 'purr':
+        return play('purr', 1500, 2);
+      default:
+        return play(id as any, 60);
+    }
+  }
+
+  private laserTarget(): { x: number; y: number } | null {
+    const l = this.localLaser ?? (this.remoteLaser && performance.now() - this.remoteLaser.t < 900 ? this.remoteLaser : null);
+    if (!l) return null;
+    return { x: l.x, y: Math.max(0, this.groundY - l.y) };
+  }
+
+  // ---------------------------------------------------------------------------
+  // live + bus
+  // ---------------------------------------------------------------------------
+
+  onLive(m: LiveMsg) {
+    switch (m.t) {
+      case 'pet':
+        if (!this.authority) this.snap = m.s;
+        break;
+      case 'pet-grab':
+        if (m.on) {
+          this.grabber = m.by;
+        } else if (this.grabber === m.by) {
+          this.grabber = null;
+        }
+        break;
+      case 'pet-act':
+        if (this.authority) {
+          if (m.act === 'pet') this.sim.pet();
+          if (m.act === 'feed') this.feed(m.arg ?? {}, 2);
+        }
+        if (m.act === 'pet') this.burst('heart', 6);
+        break;
+      case 'laser':
+        if (m.on) {
+          this.remoteLaser = { x: m.x * this.W, y: m.y * this.H, t: performance.now() };
+          this.laserTrail.push({ x: this.remoteLaser.x, y: this.remoteLaser.y, t: performance.now() });
+        } else this.remoteLaser = null;
+        break;
+      case 'tap':
+        this.applyTap(m.kind);
+        break;
+      case 'hold':
+        this.partnerHold = m.on;
+        break;
+      case 'toy-move': {
+        const t = this.toys.get(m.id);
+        if (t && !t.dragging) t.tx = m.x * this.W;
+        break;
+      }
+      case 'goodnight':
+        this.applyTap('goodnight');
+        break;
+    }
+  }
+
+  applyTap(kind: 'think' | 'kiss' | 'hug' | 'boop' | 'goodnight') {
+    if (this.authority) this.sim.react(kind);
+    const cx = this.view.x;
+    const cy = this.groundY - 30 * this.S;
+    if (kind === 'think' || kind === 'kiss') this.burst('heart', kind === 'kiss' ? 16 : 10);
+    if (kind === 'hug') {
+      this.glowT = 3;
+      this.burst('heart', 8);
+    }
+    if (kind === 'boop') this.fx.emit('sparkle', cx, cy, 8, { spread: 2 });
+    if (kind === 'goodnight') {
+      for (let i = 0; i < 40; i++) this.fx.emit('star', rnd(0, this.W), rnd(-40, this.H * 0.3), 1);
+    }
+  }
+
+  private burst(kind: 'heart' | 'sparkle' | 'confetti', n: number) {
+    this.fx.emit(kind, this.view.x, this.groundY - 40 * this.S, n, { spread: 2.2 });
+  }
+
+  setLocalLaser(on: boolean) {
+    if (!on) {
+      this.localLaser = null;
+      sendLive({ t: 'laser', on: false, x: 0, y: 0, by: this.me });
+    }
+  }
+
+  laserCursor(p: { x: number; y: number }) {
+    this.localLaser = { x: p.x, y: p.y };
+    this.laserTrail.push({ x: p.x, y: p.y, t: performance.now() });
+    const now = performance.now();
+    if (now - this.lastLaserSend > 33) {
+      this.lastLaserSend = now;
+      sendLive({ t: 'laser', on: true, x: p.x / this.W, y: p.y / this.H, by: this.me });
+    }
+  }
+
+  partnerCame() {
+    if (this.authority) this.sim.greet();
+    this.burst('heart', 8);
+  }
+
+  // ---------------------------------------------------------------------------
+  // pointer
+  // ---------------------------------------------------------------------------
+
+  private hitToy(x: number, y: number): ToyDisplay | null {
+    const S = this.S;
+    for (const t of [...this.toys.values()].reverse()) {
+      if (t.removing) continue;
+      const im = img(toyPath(t.kind));
+      if (!im) continue;
+      const w = im.width * S;
+      const h = im.height * S;
+      const ty = this.toyY(t);
+      if (x > t.x - w / 2 - 4 && x < t.x + w / 2 + 4 && y > ty - h - 4 && y < ty + 4) return t;
+    }
+    return null;
+  }
+
+  private hitCat(x: number, y: number) {
+    const b = this.catBox;
+    return x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h;
+  }
+
+  /** Returns true if the overlay should capture the mouse at this point. */
+  pointerMove(x: number, y: number): boolean {
+    if (this.drag) {
+      const d = this.drag;
+      const now = performance.now();
+      d.hist.push({ x, y, t: now });
+      if (d.hist.length > 6) d.hist.shift();
+      if (Math.hypot(x - d.sx, y - d.sy) > 5) d.moved = true;
+      if (d.kind === 'cat' && d.moved) {
+        if (this.sim.mode !== 'held') this.startCatDrag();
+        const cx = x - d.ox;
+        const cy = this.groundY - (y - d.oy);
+        const v = this.velocity();
+        this.sim.drag(cx, cy, v.vx);
+      }
+      if (d.kind === 'toy' && d.moved) {
+        const t = this.toys.get(d.id!);
+        if (t) {
+          t.dragging = true;
+          t.tx = t.x = x;
+          t.y = Math.max(0, this.groundY - y - 8);
+          if (now - this.lastDragSend > 50) {
+            this.lastDragSend = now;
+            sendLive({ t: 'toy-move', id: t.id, x: x / this.W, y: 0, by: this.me });
+          }
+        }
+      }
+      return true;
+    }
+    const overCat = this.hitCat(x, y);
+    if (overCat !== this.hoverCat) {
+      this.hoverCat = overCat;
+      this.cb.catHover(overCat ? { x: this.view.x, y: this.catBox.y, name: this.pet.name } : null);
+    }
+    return overCat || !!this.hitToy(x, y);
+  }
+
+  private velocity() {
+    const h = this.drag?.hist ?? [];
+    if (h.length < 2) return { vx: 0, vy: 0 };
+    const a = h[0];
+    const b = h[h.length - 1];
+    const dt = Math.max(0.016, (b.t - a.t) / 1000);
+    return { vx: (b.x - a.x) / dt, vy: -(b.y - a.y) / dt };
+  }
+
+  private startCatDrag() {
+    if (!this.authority && this.snap) this.sim.adopt(this.snap, this.W);
+    this.grabber = this.me;
+    if (this.connected) sendLive({ t: 'pet-grab', on: true, by: this.me });
+    this.sim.grab();
+  }
+
+  pointerDown(x: number, y: number, button: number) {
+    if (button === 2) {
+      const t = this.hitToy(x, y);
+      if (t) {
+        play('pop');
+        this.removeToy(t.id, false);
+      }
+      return;
+    }
+    if (this.hitCat(x, y)) {
+      const groundPt = this.groundY - this.view.y;
+      this.drag = { kind: 'cat', ox: x - this.view.x, oy: y - groundPt, sx: x, sy: y, t0: performance.now(), moved: false, hist: [{ x, y, t: performance.now() }] };
+      return;
+    }
+    const t = this.hitToy(x, y);
+    if (t) this.drag = { kind: 'toy', id: t.id, ox: 0, oy: 0, sx: x, sy: y, t0: performance.now(), moved: false, hist: [] };
+  }
+
+  pointerUp(x: number, y: number) {
+    const d = this.drag;
+    this.drag = null;
+    if (!d) return;
+    if (d.kind === 'cat') {
+      if (!d.moved) {
+        // a click is a pet
+        if (this.authority) this.sim.pet();
+        else sendLive({ t: 'pet-act', act: 'pet', by: this.me });
+        this.burst('heart', 6);
+        play('heart', 200);
+        return;
+      }
+      const v = this.velocity();
+      this.sim.release(v.vx, v.vy);
+      return;
+    }
+    if (d.kind === 'toy') {
+      const t = this.toys.get(d.id!);
+      if (!t) return;
+      if (!d.moved) {
+        // click a toy: the cat comes over to look
+        t.pop = 0.6;
+        play('boop');
+        return;
+      }
+      t.dragging = false;
+      t.vy = 0;
+      ld.patch('toys', t.id, { x: Math.min(0.98, Math.max(0.02, x / this.W)) });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // frame
+  // ---------------------------------------------------------------------------
+
+  private tick = (now: number) => {
+    this.raf = requestAnimationFrame(this.tick);
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    const auth = this.authority;
+    if (auth && !this.wasAuthority && this.snap) this.sim.adopt(this.snap, this.W);
+    this.wasAuthority = auth;
+
+    // release the grab once the thrown cat has settled
+    if (this.grabber === this.me && !this.drag && this.sim.mode !== 'held' && this.sim.mode !== 'fall' && this.sim.mode !== 'land') {
+      this.grabber = null;
+      if (this.connected) sendLive({ t: 'pet-grab', on: false, by: this.me });
+    }
+
+    let s: PetSnap;
+    if (auth) {
+      s = this.sim.update(dt);
+      this.snap = s;
+      this.view.x = s.x * this.W;
+      this.view.y = s.y * this.S;
+      const moving = ['walk', 'run', 'jump', 'fall', 'held', 'chase', 'play', 'startled', 'land', 'dance', 'greet'].includes(this.sim.mode);
+      const gap = moving ? 50 : 250;
+      if (this.connected && now - this.lastSnapSend > gap) {
+        this.lastSnapSend = now;
+        sendLive({ t: 'pet', s, seq: this.seq++ });
+      }
+      this.persistPet();
+    } else {
+      s = this.snap ?? this.sim.update(dt);
+      const tx = s.x * this.W;
+      const ty = s.y * this.S;
+      const k = 1 - Math.exp(-dt * 14);
+      this.view.x += (tx - this.view.x) * k;
+      this.view.y += (ty - this.view.y) * k;
+      if (Math.abs(tx - this.view.x) > this.W * 0.3) this.view.x = tx;
+    }
+
+    this.updateToys(dt);
+    this.emitPoseFx(s, dt);
+    this.fx.update(dt);
+    this.draw(s, dt);
+  };
+
+  private updateToys(dt: number) {
+    for (const t of this.toys.values()) {
+      if (t.removing) {
+        t.removing += dt;
+        if (t.removing > 0.35) this.toys.delete(t.id);
+        continue;
+      }
+      t.x += (t.tx - t.x) * (1 - Math.exp(-dt * (t.kind === 'butterfly' ? 2.5 : 9)));
+      t.pop = Math.min(1, t.pop + dt * 3);
+      if (!t.dragging && t.y > 0) {
+        t.vy -= 2400 * dt;
+        t.y += t.vy * dt;
+        if (t.y <= 0) {
+          t.y = 0;
+          if (t.vy < -300) {
+            t.vy = -t.vy * 0.35;
+            this.fx.emit('dust', t.x, this.groundY - 2, 5);
+          } else t.vy = 0;
+        }
+      }
+      if (t.rec.kind === 'campfire' && Math.random() < dt * 6) this.fx.emit('ember', t.x + rnd(-6, 6) * this.S, this.groundY - 16 * this.S, 1);
+    }
+  }
+
+  private emitPoseFx(s: PetSnap, dt: number) {
+    const S = this.S;
+    const head = { x: this.view.x + (s.flip ? -1 : 1) * 16 * S, y: this.groundY - this.view.y - 32 * S };
+    const r = Math.random();
+    switch (s.fx) {
+      case 'crumbs':
+        if (r < dt * 10) this.fx.emit('crumb', head.x, this.groundY - 6 * S, 1);
+        break;
+      case 'drops':
+        if (r < dt * 8) this.fx.emit('drop', head.x, this.groundY - 6 * S, 1);
+        break;
+      case 'zzz':
+        if (r < dt * 0.9) this.fx.emit('zzz', this.view.x + (s.flip ? -1 : 1) * 10 * S, this.groundY - this.view.y - 30 * S, 1);
+        break;
+      case 'warm':
+        if (r < dt * 3) this.fx.emit('sparkle', this.view.x + rnd(-20, 20) * S, this.groundY - rnd(10, 40) * S, 1);
+        break;
+      case 'drip':
+        if (r < dt * 14) this.fx.emit('drop', this.view.x + rnd(-22, 22) * S, this.groundY - rnd(8, 40) * S, 1, { vy: 20 });
+        break;
+      case 'puff':
+        if (r < dt * 40) this.fx.emit('dust', head.x + (s.flip ? -1 : 1) * 10 * S, head.y + 8 * S, 2, { speed: 1.5 });
+        break;
+      case 'notes':
+        if (r < dt * 2.5) this.fx.emit('note', this.view.x + rnd(-20, 20) * S, this.groundY - 50 * S, 1);
+        break;
+      case 'dust':
+        this.fx.emit('dust', this.view.x, this.groundY - 2, 10, { speed: 1.6 });
+        break;
+    }
+    if (s.mood === 'love' && r < dt * 4) this.fx.emit('heart', head.x, head.y, 1);
+    if (this.musicOn && s.fx !== 'notes' && r < dt * 0.4) this.fx.emit('note', this.view.x + rnd(-30, 30) * S, this.groundY - 45 * S, 1);
+  }
+
+  private toyY(t: ToyDisplay) {
+    const bob = t.kind === 'butterfly' ? 34 * this.S + Math.sin(performance.now() / 380 + t.x) * 6 * this.S : 0;
+    return this.groundY - t.y - bob;
+  }
+
+  private draw(s: PetSnap, dt: number) {
+    const ctx = this.ctx;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, this.W, this.H);
+    ctx.imageSmoothingEnabled = false;
+    const S = this.S;
+    const t = performance.now() / 1000;
+
+    // shared lamp glow + hug glow
+    this.lampShown += (this.lamp - this.lampShown) * Math.min(1, dt * 2);
+    this.glowT = Math.max(0, this.glowT - dt);
+    const glow = Math.max(this.lampShown * 0.55, this.glowT > 0 ? Math.min(1, this.glowT) * 0.5 : 0, this.togetherT > 0 ? 0.45 : 0);
+    if (glow > 0.01) {
+      const g = ctx.createRadialGradient(this.view.x, this.groundY, 10, this.view.x, this.groundY, Math.max(this.W, this.H) * 0.7);
+      g.addColorStop(0, `rgba(255, 196, 120, ${0.42 * glow})`);
+      g.addColorStop(0.45, `rgba(255, 170, 110, ${0.16 * glow})`);
+      g.addColorStop(1, 'rgba(255, 160, 100, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, this.W, this.H);
+    }
+
+    // toys (behind the cat)
+    const boxId = s.fx?.startsWith('box:') ? s.fx.slice(4) : '';
+    for (const toy of this.toys.values()) {
+      this.drawToy(toy, t);
+    }
+
+    // cat
+    const pose = s.pose;
+    const base = pose.split('_')[0];
+    const a = ANCHORS[base];
+    if (a) {
+      this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
+      drawCat(this.offCtx, pose, this.pet.accessory);
+      const footY = a.foot + 1;
+      const cx = this.view.x;
+      const gy = this.groundY - this.view.y;
+      ctx.save();
+      // soft shadow on the ground
+      const shadowW = a.w * S * 0.36 * Math.max(0.4, 1 - this.view.y / (200 * S));
+      ctx.fillStyle = 'rgba(42, 20, 56, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(cx, this.groundY - 1, shadowW, 3 * S * 0.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.translate(cx, gy);
+      ctx.rotate(s.rot);
+      ctx.scale((s.flip ? -1 : 1) * S * s.sx, S * s.sy);
+      if (boxId) {
+        // sitting inside the box: only the top half shows
+        ctx.beginPath();
+        ctx.rect(-a.w, -footY - 10, a.w * 2, footY - 4);
+        ctx.clip();
+      }
+      ctx.drawImage(this.off, -Math.round(a.w / 2), -footY);
+      ctx.restore();
+      const w = a.w * S * s.sx;
+      const h = a.h * S * s.sy;
+      this.catBox = { x: cx - w / 2, y: gy - h, w, h };
+      if (boxId) {
+        const box = this.toys.get(boxId);
+        const front = img(toyPath('box_front'));
+        if (box && front) {
+          ctx.drawImage(front, Math.round(box.x - (front.width * S) / 2), Math.round(this.groundY - front.height * S + S), front.width * S, front.height * S);
+        }
+      }
+      // wet tint
+      if (s.fx === 'drip') {
+        ctx.fillStyle = 'rgba(111, 184, 232, 0.18)';
+        ctx.fillRect(this.catBox.x, this.catBox.y, this.catBox.w, this.catBox.h);
+      }
+      this.drawMood(s.mood, cx + (s.flip ? -1 : 1) * 10 * S, gy - h - 6, t);
+    }
+
+    // holding hands
+    if (this.myHold && this.partnerHold) {
+      if (this.togetherT === 0) {
+        this.burst('confetti', 40);
+        play('hug');
+        play('purr', 0, 3);
+      }
+      this.togetherT += dt;
+      const hi = img(iconPath('heart'));
+      if (hi) {
+        const pulse = 1 + 0.12 * Math.sin(this.togetherT * 6);
+        const sz = 22 * S * pulse;
+        ctx.globalAlpha = Math.min(1, this.togetherT * 2);
+        ctx.drawImage(hi, this.view.x - sz / 2, this.catBox.y - sz - 18, sz, (hi.height / hi.width) * sz);
+        ctx.globalAlpha = 1;
+      }
+      if (Math.random() < dt * 5) this.burst('heart', 1);
+    } else this.togetherT = 0;
+
+    this.fx.draw(ctx, S / 2);
+    this.drawLaser(ctx, t);
+  }
+
+  private drawToy(toy: ToyDisplay, t: number) {
+    const ctx = this.ctx;
+    const S = this.S;
+    let im = img(toyPath(toy.kind));
+    if (toy.kind === 'butterfly') im = img(toyPath(Math.floor(t * 7 + toy.x) % 2 ? 'butterfly1' : 'butterfly0')) ?? im;
+    if (!im) return;
+    const pop = toy.removing ? Math.max(0, 1 - toy.removing / 0.35) : easeOutBack(toy.pop);
+    const w = im.width * S;
+    const h = im.height * S;
+    const y = this.toyY(toy);
+    ctx.save();
+    ctx.translate(Math.round(toy.x), Math.round(y));
+    let sx = pop;
+    let sy = pop;
+    if (toy.kind === 'heart') {
+      const b = 1 + 0.06 * Math.sin(t * 4 + toy.x);
+      sx *= b;
+      sy *= b;
+    }
+    if (toy.dragging) {
+      ctx.rotate(Math.sin(t * 10) * 0.05);
+    }
+    ctx.scale(sx, sy);
+    if (toy.kind === 'campfire' || toy.kind === 'lamp') {
+      const g = ctx.createRadialGradient(0, -h * 0.6, 4, 0, -h * 0.6, 70 * S);
+      const flick = 0.85 + 0.15 * Math.sin(t * 13) * Math.sin(t * 7.3);
+      g.addColorStop(0, `rgba(255, 200, 110, ${0.35 * flick})`);
+      g.addColorStop(1, 'rgba(255, 200, 110, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(-80 * S, -h - 70 * S, 160 * S, h + 80 * S);
+    }
+    ctx.drawImage(im, -Math.round(w / 2), -h, w, h);
+    if (toy.kind === 'campfire') {
+      const f = img(toyPath(`flame${Math.floor(t * 9) % 4}`));
+      if (f) ctx.drawImage(f, -Math.round((f.width * S) / 2), -h - f.height * S + 7 * S, f.width * S, f.height * S);
+    }
+    if (toy.rec.permanent && toyDef(toy.kind)?.consumable) {
+      ctx.fillStyle = '#f4c24f';
+      ctx.fillRect(w / 2 - 3 * S, -h - 2 * S, 3 * S, 3 * S);
+    }
+    ctx.restore();
+  }
+
+  private drawMood(mood: string, x: number, y: number, t: number) {
+    if (!mood || mood === 'zzz') return;
+    const ctx = this.ctx;
+    const S = this.S / 2;
+    const bob = Math.sin(t * 5) * 2;
+    const w = 22 * S;
+    const h = 18 * S;
+    const bx = Math.round(x - w / 2);
+    const by = Math.round(y - h + bob);
+    ctx.fillStyle = '#2a1438';
+    ctx.fillRect(bx - 2, by - 2, w + 4, h + 4);
+    ctx.fillStyle = '#fffaf0';
+    ctx.fillRect(bx, by, w, h);
+    ctx.fillStyle = '#2a1438';
+    ctx.fillRect(bx + w / 2 - 3 * S, by + h + 2, 6 * S, 2 * S);
+    ctx.fillStyle = '#fffaf0';
+    ctx.fillRect(bx + w / 2 - 2 * S, by + h, 4 * S, 2 * S);
+    const icon = mood === 'love' ? 'heart' : mood === 'note' ? 'music' : mood === 'yum' ? 'star' : mood === 'warm' ? 'lamp' : null;
+    if (icon) {
+      const im = img(iconPath(icon));
+      if (im) {
+        const iw = 13 * S;
+        ctx.drawImage(im, bx + (w - iw) / 2, by + (h - (im.height / im.width) * iw) / 2, iw, (im.height / im.width) * iw);
+      }
+    } else {
+      ctx.fillStyle = mood === '!' ? '#e0525e' : '#2a1438';
+      ctx.font = `${Math.round(13 * S)}px "Pixelify Sans"`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(mood === 'grumpy' ? '#!' : mood, bx + w / 2, by + h / 2 + S);
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
+    }
+  }
+
+  private drawLaser(ctx: CanvasRenderingContext2D, t: number) {
+    const now = performance.now();
+    this.laserTrail = this.laserTrail.filter((p) => now - p.t < 140);
+    const dots: { x: number; y: number }[] = [];
+    if (this.localLaser) dots.push(this.localLaser);
+    if (this.remoteLaser && now - this.remoteLaser.t < 900) dots.push(this.remoteLaser);
+    for (const p of this.laserTrail) {
+      const a = 1 - (now - p.t) / 140;
+      ctx.fillStyle = `rgba(255, 60, 70, ${0.35 * a})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4 * a + 1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const d of dots) {
+      const pulse = 1 + 0.15 * Math.sin(t * 20);
+      const g = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, 18 * pulse);
+      g.addColorStop(0, 'rgba(255, 80, 80, 0.9)');
+      g.addColorStop(0.35, 'rgba(255, 40, 60, 0.45)');
+      g.addColorStop(1, 'rgba(255, 40, 60, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 18 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff2f2';
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  get catScreen() {
+    return { x: this.view.x, top: this.catBox.y, ground: this.groundY };
+  }
+}
+
+function easeOutBack(x: number) {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
