@@ -23,6 +23,11 @@ protocol.registerSchemesAsPrivileged([
 
 let core: Core | null = null;
 
+/** The portable build unpacks to a temp folder each run; start the real exe instead. */
+export function launchPath() {
+  return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -50,7 +55,7 @@ if (!app.requestSingleInstanceLock()) {
       cb(permission === 'media' || permission === 'clipboard-sanitized-write' || permission === 'clipboard-read');
     });
 
-    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.data.prefs.launchAtLogin });
+    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.data.prefs.launchAtLogin, path: launchPath() });
 
     registerIpc(core);
     await core.start();

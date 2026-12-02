@@ -109,7 +109,8 @@ export function registerIpc(core: Core) {
     const prefs = { ...core.settings.data.prefs, ...patch };
     core.settings.data.prefs = prefs;
     core.settings.save();
-    if ('launchAtLogin' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!prefs.launchAtLogin });
+    if ('launchAtLogin' in patch && app.isPackaged)
+      app.setLoginItemSettings({ openAtLogin: !!prefs.launchAtLogin, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath });
     if ('laserHotkey' in patch || 'walkieHotkey' in patch) applyHotkeys(prefs);
     broadcast('bus', { t: 'prefs', prefs } satisfies BusMsg);
     return prefs;

@@ -12,8 +12,9 @@ export function initAutoUpdater(): void {
   autoUpdater.on('update-downloaded', (info) => broadcast('update:downloaded', { version: info.version }));
   autoUpdater.on('error', (err) => broadcast('update:error', { message: String(err?.message ?? err) }));
 
+  const portable = !!process.env.PORTABLE_EXECUTABLE_FILE;
   ipcMain.handle('update:check', async () => {
-    if (!app.isPackaged) return { state: 'dev' as const };
+    if (!app.isPackaged || portable) return { state: 'dev' as const };
     try {
       await autoUpdater.checkForUpdates();
       return { state: 'checked' as const };
@@ -30,7 +31,7 @@ export function initAutoUpdater(): void {
     setImmediate(() => autoUpdater.quitAndInstall(false, true));
   });
 
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || portable) return;
   autoUpdater.checkForUpdates().catch(() => {});
   setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 60 * 60 * 1000);
 }
