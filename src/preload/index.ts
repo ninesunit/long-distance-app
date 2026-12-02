@@ -1,0 +1,97 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+
+type Fn = (...args: any[]) => void;
+
+function on(channel: string, fn: Fn): () => void {
+  const h = (_e: IpcRendererEvent, ...args: any[]) => fn(...args);
+  ipcRenderer.on(channel, h);
+  return () => ipcRenderer.removeListener(channel, h);
+}
+
+const api = {
+  // identity / status
+  identity: () => ipcRenderer.invoke('core:identity'),
+  status: () => ipcRenderer.invoke('core:status'),
+  setName: (name: string) => ipcRenderer.invoke('core:setName', name),
+  onStatus: (fn: Fn) => on('core:status', fn),
+  onIdentity: (fn: Fn) => on('core:identity', fn),
+  onPartner: (fn: Fn) => on('partner', fn),
+  onSynced: (fn: Fn) => on('synced', fn),
+
+  // store
+  list: (col: string) => ipcRenderer.invoke('store:list', col),
+  get: (col: string, id: string) => ipcRenderer.invoke('store:get', col, id),
+  put: (col: string, id: string, data: any) => ipcRenderer.invoke('store:put', col, id, data),
+  patch: (col: string, id: string, patch: any, fallback?: any) => ipcRenderer.invoke('store:patch', col, id, patch, fallback),
+  del: (col: string, id: string) => ipcRenderer.invoke('store:del', col, id),
+  onChange: (fn: Fn) => on('store:change', fn),
+
+  // blobs
+  putBlob: (bytes: Uint8Array, ext: string) => ipcRenderer.invoke('blob:put', bytes, ext),
+  hasBlob: (id: string) => ipcRenderer.invoke('blob:has', id),
+  onBlob: (fn: Fn) => on('blob', fn),
+
+  // live
+  live: (m: any) => ipcRenderer.send('live:send', m),
+  liveBin: (kind: string, bytes: Uint8Array, meta?: any) => ipcRenderer.send('live:bin', kind, bytes, meta),
+  onLive: (fn: Fn) => on('live', fn),
+  onLiveBin: (fn: Fn) => on('live:bin', fn),
+
+  // local bus
+  bus: (m: any) => ipcRenderer.send('bus', m),
+  onBus: (fn: Fn) => on('bus', fn),
+
+  // windows
+  dockInteractive: (on: boolean) => ipcRenderer.send('win:dock-interactive', on),
+  dockMove: (dx: number, dy: number) => ipcRenderer.send('win:dock-move', dx, dy),
+  dockMoved: () => ipcRenderer.send('win:dock-moved'),
+  toggleDock: () => ipcRenderer.send('win:toggle-dock'),
+  hub: (action: 'hide' | 'minimize' | 'maximize') => ipcRenderer.send('win:hub', action),
+  onHubOpen: (fn: Fn) => on('hub:open', fn),
+  onHubShown: (fn: Fn) => on('hub:shown', fn),
+  onHubClosing: (fn: Fn) => on('hub:closing', fn),
+  screen: () => ipcRenderer.invoke('screen:info'),
+  cursor: () => ipcRenderer.invoke('screen:cursor'),
+  onScreen: (fn: Fn) => on('screen', fn),
+  onLaserCursor: (fn: Fn) => on('laser:cursor', fn),
+
+  // prefs
+  prefs: () => ipcRenderer.invoke('prefs:get'),
+  setPrefs: (p: any) => ipcRenderer.invoke('prefs:set', p),
+
+  // pairing
+  onboarded: () => ipcRenderer.invoke('app:onboarded'),
+  setOnboarded: () => ipcRenderer.invoke('app:setOnboarded'),
+  setHostKey: (k: string) => ipcRenderer.invoke('pair:hostKey', k),
+  hasHostKey: () => ipcRenderer.invoke('pair:hasHostKey'),
+  createInvite: () => ipcRenderer.invoke('pair:invite'),
+  acceptInvite: (code: string) => ipcRenderer.invoke('pair:accept', code),
+  unpair: () => ipcRenderer.invoke('pair:unpair'),
+  setMode: (m: 'tailnet' | 'direct') => ipcRenderer.invoke('pair:mode', m),
+  aclSnippet: () => ipcRenderer.invoke('pair:aclSnippet'),
+  reconnect: () => ipcRenderer.invoke('net:reconnect'),
+
+  // misc
+  openLink: (url: string) => ipcRenderer.invoke('shell:open', url),
+  copy: (text: string) => ipcRenderer.invoke('clipboard:write', text),
+  paste: () => ipcRenderer.invoke('clipboard:read'),
+  version: () => ipcRenderer.invoke('app:version'),
+  quit: () => ipcRenderer.send('app:quit'),
+
+  // importer
+  importDefaults: () => ipcRenderer.invoke('import:defaults'),
+  runImport: (c: any) => ipcRenderer.invoke('import:run', c),
+  onImportProgress: (fn: Fn) => on('import:progress', fn),
+
+  // updates
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.send('update:download'),
+  installUpdate: () => ipcRenderer.send('update:install'),
+  onUpdate: (fn: Fn) => {
+    const offs = ['available', 'none', 'progress', 'downloaded', 'error'].map((k) => on(`update:${k}`, (p: any) => fn(k, p)));
+    return () => offs.forEach((o) => o());
+  },
+};
+
+contextBridge.exposeInMainWorld('ld', api);
+export type LdApi = typeof api;

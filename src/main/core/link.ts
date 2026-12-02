@@ -43,7 +43,7 @@ export interface LinkConfig {
 export type Dialer = () => Promise<net.Socket | null>;
 
 class Session extends EventEmitter {
-  private buf = Buffer.alloc(0);
+  private buf: Buffer = Buffer.alloc(0);
   private nonce = crypto.randomBytes(16).toString('hex');
   hello: PeerHello | null = null;
   ready = false;
@@ -191,6 +191,7 @@ export interface PeerInfo {
   host?: string;
   name?: string;
   version?: string;
+  remote?: string; // remote IP of the socket
 }
 
 /**
@@ -235,7 +236,8 @@ export class Link extends EventEmitter {
 
   get peer(): PeerInfo | null {
     const h = this.session?.hello;
-    return h ? { device: h.device, host: h.host, name: h.name, version: h.version } : null;
+    const remote = this.session?.sock.remoteAddress?.replace(/^::ffff:/, '');
+    return h ? { device: h.device, host: h.host, name: h.name, version: h.version, remote } : null;
   }
 
   /** Accept partner connections on host:port (port 0 = random). Returns the port. */
