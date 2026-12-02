@@ -15,7 +15,7 @@ import {
 import { COLLECTIONS, type BusMsg, type Collection, type Prefs } from '../shared/types';
 import { ACL_SNIPPET } from './core/pairing';
 import { runImport } from './core/importer';
-import { applyHotkeys } from './hotkeys';
+import { applyHotkeys, setLaser } from './hotkeys';
 
 const isCol = (c: any): c is Collection => COLLECTIONS.includes(c);
 const ALLOWED_LINKS = [
@@ -88,6 +88,7 @@ export function registerIpc(core: Core) {
     core.settings.save();
   });
   ipcMain.on('win:toggle-dock', () => toggleDock());
+  ipcMain.on('laser:set', (_e, on: boolean) => setLaser(!!on));
   ipcMain.on('win:hub', (_e, action: 'hide' | 'minimize' | 'maximize') => {
     const h = getHub();
     if (!h) return;

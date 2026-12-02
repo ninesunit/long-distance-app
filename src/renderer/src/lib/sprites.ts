@@ -82,17 +82,17 @@ export interface Accessory {
 
 export const ACCESSORIES: Accessory[] = [
   { id: 'bow', label: 'Ribbon bow', slot: 'ear', dy: 1, unlock: 1 },
-  { id: 'beanie', label: 'Cozy beanie', slot: 'hat', dy: 5, unlock: 1 },
+  { id: 'beanie', label: 'Cozy beanie', slot: 'hat', dy: 11, unlock: 1 },
   { id: 'glasses', label: 'Round glasses', slot: 'face', dy: 0, unlock: 1 },
   { id: 'scarf', label: 'Knit scarf', slot: 'neck', dy: 0, unlock: 1 },
-  { id: 'flowercrown', label: 'Flower crown', slot: 'hat', dy: 4, unlock: 2 },
+  { id: 'flowercrown', label: 'Flower crown', slot: 'hat', dy: 8, unlock: 2 },
   { id: 'shades', label: 'Cool shades', slot: 'face', dy: 0, unlock: 2 },
-  { id: 'headphones', label: 'Headphones', slot: 'hat', dy: 12, unlock: 3 },
+  { id: 'headphones', label: 'Headphones', slot: 'hat', dy: 17, unlock: 3 },
   { id: 'bandana', label: 'Bandana', slot: 'neck', dy: 0, unlock: 3 },
-  { id: 'tophat', label: 'Top hat', slot: 'hat', dy: 4, unlock: 4 },
-  { id: 'crown', label: 'Royal crown', slot: 'hat', dy: 4, unlock: 5 },
-  { id: 'santa', label: 'Holiday hat', slot: 'hat', dy: 5, unlock: 6 },
-  { id: 'wizard', label: 'Wizard hat', slot: 'hat', dy: 5, unlock: 8 },
+  { id: 'tophat', label: 'Top hat', slot: 'hat', dy: 9, unlock: 4 },
+  { id: 'crown', label: 'Royal crown', slot: 'hat', dy: 8, unlock: 5 },
+  { id: 'santa', label: 'Holiday hat', slot: 'hat', dy: 11, unlock: 6 },
+  { id: 'wizard', label: 'Wizard hat', slot: 'hat', dy: 10, unlock: 8 },
 ];
 
 export const accById = (id: string | null | undefined) => ACCESSORIES.find((a) => a.id === id);

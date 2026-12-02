@@ -17,8 +17,8 @@ let dock: BrowserWindow | null = null;
 let hub: BrowserWindow | null = null;
 let pendingPage: { page: HubPage; arg?: any } | null = null;
 
-export const DOCK_W = 640;
-export const DOCK_H = 132;
+export const DOCK_W = 860;
+export const DOCK_H = 150;
 
 function baseWebPrefs() {
   return {

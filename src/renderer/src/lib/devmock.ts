@@ -113,6 +113,7 @@ if (!(window as any).ld) {
     cursor: async () => ({ x: 0, y: 0 }),
     onScreen: on('screen'),
     onLaserCursor: on('laser:cursor'),
+    setLaser: (on: boolean) => emit('bus', { t: 'laser-local', on }),
     prefs: async () => prefs,
     setPrefs: async (p: any) => {
       prefs = { ...prefs, ...p };

@@ -54,6 +54,7 @@ const api = {
   cursor: () => ipcRenderer.invoke('screen:cursor'),
   onScreen: (fn: Fn) => on('screen', fn),
   onLaserCursor: (fn: Fn) => on('laser:cursor', fn),
+  setLaser: (on: boolean) => ipcRenderer.send('laser:set', on),
 
   // prefs
   prefs: () => ipcRenderer.invoke('prefs:get'),
