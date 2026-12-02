@@ -129,7 +129,14 @@ export class Sidecar extends EventEmitter {
         this.emit('up');
         break;
       case 'login':
-        this.set({ loginUrl: m.url, state: 'needslogin' });
+        // We always join with a key, so being asked to log in means the key was refused.
+        this.set({
+          loginUrl: m.url,
+          state: 'needslogin',
+          error: this.opts().key
+            ? 'Tailscale did not accept this key. Check that it was copied completely, has not expired, and (for OAuth) has the Auth Keys write scope and tag:longdistance.'
+            : 'This computer needs a Tailscale key.',
+        });
         break;
       case 'peers':
         this.set({ peers: m.peers ?? [] });

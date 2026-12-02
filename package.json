@@ -12,14 +12,15 @@
     "dev:electron": "wait-on tcp:5173 dist/main/main/index.js && electron .",
     "dev:second": "wait-on tcp:5173 dist/main/main/index.js && electron . --profile=b",
     "build:renderer": "vite build",
-    "build:main": "tsc -p tsconfig.main.json",
+    "build:main": "tsc -p tsconfig.main.json && node scripts/embed-env.cjs",
     "build:sidecar": "cd sidecar && go build -trimpath -ldflags=\"-s -w\" -o ../resources/bin/ld-net.exe .",
     "build": "npm run build:renderer && npm run build:main",
     "dist": "npm run build && electron-builder --win --publish never",
     "release": "npm run build && electron-builder --win --publish always",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
     "test": "vitest run",
-    "art": "python3 scripts/art/build_sprites.py"
+    "art": "python3 scripts/art/build_sprites.py",
+    "e2e": "node scripts/e2e.cjs"
   },
   "build": {
     "appId": "com.filaz.longdistanceapp",

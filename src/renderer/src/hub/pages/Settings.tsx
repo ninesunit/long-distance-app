@@ -1,4 +1,474 @@
-import { PageHeader } from '../../ui/kit';
-export default function Settings(_: { arg?: any; go: (p: any, a?: any) => void }) {
-  return <PageHeader icon="star" title="Settings" sub="Coming together..." />;
+import { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ld, useIdentity, usePrefs, useStatus, refreshIdentity } from '../../lib/api';
+import { play, type SfxId } from '../../lib/sfx';
+import { Icon, Modal, PageHeader, Slider, Spinner, Toggle, rise, stagger } from '../../ui/kit';
+import { ago } from '../../lib/time';
+import type { HubPage, ImportProgress } from '@shared/types';
+
+export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any) => void }) {
+  const id = useIdentity();
+  const st = useStatus();
+  const [prefs, setPrefs] = usePrefs();
+  const [name, setName] = useState(id?.name ?? '');
+  const [invite, setInvite] = useState<string | null>(null);
+  const [inviteErr, setInviteErr] = useState('');
+  const [unpair, setUnpair] = useState(false);
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [version, setVersion] = useState('');
+  const [upd, setUpd] = useState<{ state: string; info?: any }>({ state: 'idle' });
+  const importRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => setName(id?.name ?? ''), [id?.name]);
+  useEffect(() => {
+    ld.version().then(setVersion);
+    navigator.mediaDevices?.enumerateDevices().then(setDevices).catch(() => {});
+    const off = ld.onUpdate((k: string, p: any) => setUpd({ state: k, info: p }));
+    if (arg === 'import') setTimeout(() => importRef.current?.scrollIntoView({ behavior: 'smooth' }), 300);
+    return off;
+  }, []);
+
+  const connected = st?.link === 'connected';
+  const mics = devices.filter((d) => d.kind === 'audioinput');
+  const speakers = devices.filter((d) => d.kind === 'audiooutput');
+  const cams = devices.filter((d) => d.kind === 'videoinput');
+
+  return (
+    <motion.div variants={stagger} initial="hidden" animate="show" className="settings">
+      <PageHeader icon="settings" title="Settings" sub={`Long Distance ${version}`} />
+
+      <motion.section className="card set-section" variants={rise}>
+        <h3>You</h3>
+        <form
+          className="row"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await ld.setName(name);
+            await refreshIdentity();
+            play('success');
+          }}
+        >
+          <input className="input grow" value={name} maxLength={32} onChange={(e) => setName(e.target.value)} />
+          <button className="btn" disabled={!name.trim() || name === id?.name}>
+            Save name
+          </button>
+        </form>
+      </motion.section>
+
+      <motion.section className="card set-section" variants={rise}>
+        <div className="row">
+          <h3>Connection</h3>
+          <div className="spacer" />
+          <span className={`chip ${connected ? 'mint' : ''}`}>
+            <span className={`dot ${connected ? 'on' : st?.link === 'connecting' ? 'wait' : ''}`} />
+            {!id?.partnerId && !st?.paired ? 'Not paired' : connected ? `Connected to ${id?.partnerName}` : st?.link === 'connecting' ? 'Looking for your partner' : 'Offline'}
+          </span>
+        </div>
+        <div className="kv">
+          <span>Method</span>
+          <b>{st?.mode === 'direct' ? 'Same Wi-Fi (direct)' : 'Tailscale (private network)'}</b>
+          {st?.mode !== 'direct' && (
+            <>
+              <span>Network</span>
+              <b>
+                {st?.tailnet.state ?? 'off'}
+                {st?.tailnet.ip ? ` · ${st.tailnet.ip}` : ''}
+              </b>
+              {id?.partnerId && (
+                <>
+                  <span>Partner's computer</span>
+                  <b>{st?.tailnet.partnerOnline === undefined ? 'unknown' : st.tailnet.partnerOnline ? (st.tailnet.partnerDirect ? 'online, direct connection' : 'online, relayed') : 'offline'}</b>
+                </>
+              )}
+            </>
+          )}
+          {connected && (
+            <>
+              <span>Latency</span>
+              <b>{st?.rtt ?? 0} ms</b>
+            </>
+          )}
+          {!connected && st?.lastSeen && (
+            <>
+              <span>Last connected</span>
+              <b>{ago(st.lastSeen)}</b>
+            </>
+          )}
+          {(st?.pendingBlobs ?? 0) > 0 && (
+            <>
+              <span>Syncing files</span>
+              <b>{st?.pendingBlobs} left</b>
+            </>
+          )}
+        </div>
+        {st?.tailnet.error && <div className="err">{st.tailnet.error}</div>}
+        <div className="row wrap">
+          <button
+            className="btn sm"
+            onClick={() => {
+              ld.reconnect();
+              play('pop');
+            }}
+          >
+            Reconnect now
+          </button>
+          {(id?.isHost || !id?.partnerId) && st?.paired !== false && (
+            <button
+              className="btn sm"
+              onClick={async () => {
+                setInviteErr('');
+                setInvite('');
+                const r = await ld.createInvite();
+                if (r.code) setInvite(r.code);
+                else {
+                  setInvite(null);
+                  setInviteErr(r.error ?? 'Could not create an invite');
+                }
+              }}
+            >
+              New invite code
+            </button>
+          )}
+          {!id?.partnerId && (
+            <button className="btn sm" onClick={() => setJoinOpen(true)}>
+              Join with a code
+            </button>
+          )}
+          {(id?.isHost || !st?.paired) && (
+            <button className="btn sm ghost" onClick={() => setKeyOpen(true)}>
+              Tailscale key
+            </button>
+          )}
+          <div className="spacer" />
+          {st?.paired && (
+            <button className="btn sm ghost danger-text" onClick={() => setUnpair(true)}>
+              Unpair
+            </button>
+          )}
+        </div>
+        {inviteErr && <div className="err">{inviteErr}</div>}
+      </motion.section>
+
+      <motion.section className="card set-section" variants={rise}>
+        <h3>Sound</h3>
+        {(
+          [
+            ['volume', 'Master volume', 'notify'],
+            ['sfx', 'Effects', 'sparkle'],
+            ['music', 'Music', null],
+            ['ambience', 'Ambience', null],
+          ] as const
+        ).map(([k, label, test]) => (
+          <div key={k} className="set-row">
+            <span>{label}</span>
+            <Slider value={prefs[k]} onChange={(v) => setPrefs({ [k]: v })} onCommit={() => test && play(test as SfxId)} />
+            <b className="set-val">{Math.round(prefs[k] * 100)}</b>
+          </div>
+        ))}
+      </motion.section>
+
+      <motion.section className="card set-section" variants={rise}>
+        <h3>Cat and desktop</h3>
+        <div className="set-row">
+          <span>Cat size</span>
+          <Slider value={prefs.catSize} min={0.6} max={1.8} step={0.05} onChange={(v) => setPrefs({ catSize: v })} />
+          <b className="set-val">{Math.round(prefs.catSize * 100)}%</b>
+        </div>
+        <div className="set-row">
+          <span>Show the dock</span>
+          <button className="btn sm" onClick={() => ld.toggleDock()}>
+            Show or hide
+          </button>
+        </div>
+        <div className="set-row">
+          <span>Start with Windows</span>
+          <Toggle on={prefs.launchAtLogin} onChange={(v) => setPrefs({ launchAtLogin: v })} />
+        </div>
+      </motion.section>
+
+      <motion.section className="card set-section" variants={rise}>
+        <h3>Microphone, speakers and camera</h3>
+        <DeviceSelect label="Microphone (walkie-talkie)" list={mics} value={prefs.micId} onChange={(v) => setPrefs({ micId: v })} />
+        <DeviceSelect label="Speakers" list={speakers} value={prefs.speakerId} onChange={(v) => setPrefs({ speakerId: v })} />
+        <DeviceSelect label="Camera (photobooth)" list={cams} value={prefs.camId} onChange={(v) => setPrefs({ camId: v })} />
+      </motion.section>
+
+      <motion.section className="card set-section" variants={rise}>
+        <h3>Shortcuts</h3>
+        <HotkeyRow label="Laser pointer" value={prefs.laserHotkey} onChange={(v) => setPrefs({ laserHotkey: v })} />
+        <HotkeyRow label="Walkie-talkie (toggle)" value={prefs.walkieHotkey} onChange={(v) => setPrefs({ walkieHotkey: v })} />
+        <div className="faint small">Or hold the walkie button in the dock to talk.</div>
+      </motion.section>
+
+      <div ref={importRef}>
+        <ImportCard />
+      </div>
+
+      <motion.section className="card set-section" variants={rise}>
+        <h3>Updates</h3>
+        <div className="row">
+          <span className="grow muted small">
+            {upd.state === 'available'
+              ? `Version ${upd.info?.version} is available.`
+              : upd.state === 'progress'
+                ? `Downloading ${upd.info?.percent ?? 0}%`
+                : upd.state === 'downloaded'
+                  ? 'Ready to install.'
+                  : upd.state === 'none'
+                    ? 'You have the latest version.'
+                    : upd.state === 'error'
+                      ? `Could not check: ${upd.info?.message ?? ''}`
+                      : `Installed version ${version}.`}
+          </span>
+          {upd.state === 'available' && (
+            <button className="btn sm primary" onClick={() => ld.downloadUpdate()}>
+              Download
+            </button>
+          )}
+          {upd.state === 'downloaded' && (
+            <button className="btn sm primary" onClick={() => ld.installUpdate()}>
+              Restart and update
+            </button>
+          )}
+          {!['available', 'downloaded', 'progress'].includes(upd.state) && (
+            <button className="btn sm" onClick={() => ld.checkUpdate().then((r: any) => r.state === 'dev' && setUpd({ state: 'none' }))}>
+              Check for updates
+            </button>
+          )}
+        </div>
+        <div className="row">
+          <div className="spacer" />
+          <button className="btn sm ghost danger-text" onClick={() => ld.quit()}>
+            Quit Long Distance
+          </button>
+        </div>
+      </motion.section>
+
+      <Modal open={invite !== null} onClose={() => setInvite(null)}>
+        <h2>Invite code</h2>
+        <p className="muted">Send this to your partner. They paste it into "I have a code".</p>
+        <div className="invite-box">{invite ? <code>{invite}</code> : <Spinner />}</div>
+        <div className="row">
+          <div className="spacer" />
+          <button
+            className="btn primary"
+            disabled={!invite}
+            onClick={() => {
+              ld.copy(invite!);
+              play('success');
+            }}
+          >
+            Copy code
+          </button>
+        </div>
+      </Modal>
+
+      <Modal open={unpair} onClose={() => setUnpair(false)} width={420}>
+        <h2>Unpair?</h2>
+        <p className="muted">This disconnects your two computers. Your shared memories stay on this computer, and you can pair again later with a new code.</p>
+        <div className="row">
+          <div className="spacer" />
+          <button className="btn ghost" onClick={() => setUnpair(false)}>
+            Cancel
+          </button>
+          <button
+            className="btn danger"
+            onClick={async () => {
+              await ld.unpair();
+              await refreshIdentity();
+              setUnpair(false);
+            }}
+          >
+            Unpair
+          </button>
+        </div>
+      </Modal>
+
+      <KeyModal open={keyOpen} onClose={() => setKeyOpen(false)} />
+      <JoinModal open={joinOpen} onClose={() => setJoinOpen(false)} />
+    </motion.div>
+  );
+}
+
+function DeviceSelect({ label, list, value, onChange }: { label: string; list: MediaDeviceInfo[]; value?: string; onChange: (v: string | undefined) => void }) {
+  return (
+    <div className="set-row">
+      <span>{label}</span>
+      <select className="input sm grow" value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
+        <option value="">System default</option>
+        {list.map((d) => (
+          <option key={d.deviceId} value={d.deviceId}>
+            {d.label || d.deviceId.slice(0, 10)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function HotkeyRow({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const [rec, setRec] = useState(false);
+  useEffect(() => {
+    if (!rec) return;
+    const k = (e: KeyboardEvent) => {
+      e.preventDefault();
+      if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+      const parts = [];
+      if (e.ctrlKey) parts.push('CommandOrControl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      if (parts.length === 0) return;
+      parts.push(e.key.length === 1 ? e.key.toUpperCase() : e.key);
+      onChange(parts.join('+'));
+      setRec(false);
+      play('success');
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [rec]);
+  return (
+    <div className="set-row">
+      <span>{label}</span>
+      <kbd className={rec ? 'recording' : ''}>{rec ? 'Press keys...' : value.replace('CommandOrControl', 'Ctrl')}</kbd>
+      <button className="btn sm ghost" onClick={() => setRec((r) => !r)}>
+        {rec ? 'Cancel' : 'Change'}
+      </button>
+    </div>
+  );
+}
+
+function KeyModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [key, setKey] = useState('');
+  const [err, setErr] = useState('');
+  return (
+    <Modal open={open} onClose={onClose}>
+      <h2>Tailscale key</h2>
+      <p className="muted">Paste an OAuth client secret (tskey-client-...) or a reusable auth key (tskey-auth-...).</p>
+      <form
+        className="col"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const r = await ld.setHostKey(key);
+          if (!r.ok) return setErr(r.error ?? 'That key did not work');
+          play('success');
+          onClose();
+        }}
+      >
+        <input className="input mono" value={key} onChange={(e) => setKey(e.target.value)} placeholder="tskey-..." />
+        {err && <div className="err">{err}</div>}
+        <div className="row">
+          <button type="button" className="btn ghost sm" onClick={() => ld.openLink('https://login.tailscale.com/admin/settings/trust-credentials')}>
+            Open Tailscale
+          </button>
+          <div className="spacer" />
+          <button className="btn primary" disabled={!key.trim()}>
+            Save
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function JoinModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [code, setCode] = useState('');
+  const [err, setErr] = useState('');
+  return (
+    <Modal open={open} onClose={onClose}>
+      <h2>Join with a code</h2>
+      <form
+        className="col"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const r = await ld.acceptInvite(code);
+          if (!r.ok) return setErr(r.error ?? 'That code did not work');
+          await refreshIdentity();
+          play('success');
+          onClose();
+        }}
+      >
+        <textarea className="input mono" rows={4} value={code} onChange={(e) => setCode(e.target.value)} placeholder="LD1-..." />
+        {err && <div className="err">{err}</div>}
+        <div className="row">
+          <div className="spacer" />
+          <button className="btn primary" disabled={!code.trim()}>
+            Connect
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ImportCard() {
+  const [def, setDef] = useState<{ url: string; key: string; done: string | null } | null>(null);
+  const [url, setUrl] = useState('');
+  const [key, setKey] = useState('');
+  const [email, setEmail] = useState('');
+  const [pw, setPw] = useState('');
+  const [prog, setProg] = useState<ImportProgress | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; error?: string; counts?: Record<string, number> } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    ld.importDefaults().then((d: any) => {
+      setDef(d);
+      setUrl(d.url);
+      setKey(d.key);
+    });
+    return ld.onImportProgress((p: ImportProgress) => setProg(p));
+  }, []);
+  const needsProject = !def?.url || !def?.key;
+  return (
+    <motion.section className="card set-section import" variants={rise}>
+      <div className="row">
+        <Icon name="memories" size={26} />
+        <h3>Import from the old version</h3>
+        {def?.done && <span className="chip mint">imported</span>}
+      </div>
+      <p className="muted small">Copies your cat, letters, photos, desktop stickers and songs from the old Supabase version. Only one of you needs to do this; it syncs to the other computer. Running it again will not create duplicates.</p>
+      <form
+        className="col"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setResult(null);
+          const r = await ld.runImport({ url, key, email, password: pw });
+          setBusy(false);
+          setResult(r);
+          play(r.ok ? 'success' : 'error');
+        }}
+      >
+        {needsProject && (
+          <div className="row">
+            <input className="input grow" placeholder="Old project URL (https://xxxx.supabase.co)" value={url} onChange={(e) => setUrl(e.target.value)} />
+            <input className="input grow mono" placeholder="Old anon key" value={key} onChange={(e) => setKey(e.target.value)} />
+          </div>
+        )}
+        <div className="row">
+          <input className="input grow" type="email" placeholder="Old account email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input className="input grow" type="password" placeholder="Old password" value={pw} onChange={(e) => setPw(e.target.value)} />
+          <button className="btn primary" disabled={busy || !email || !pw || !url || !key}>
+            {busy ? <Spinner /> : 'Import'}
+          </button>
+        </div>
+      </form>
+      <AnimatePresence>
+        {busy && prog && (
+          <motion.div className="import-prog" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>
+            <div className="small">{prog.stage}</div>
+            <div className="ms-track">
+              <motion.i animate={{ width: `${prog.total ? (prog.done / prog.total) * 100 : 10}%` }} />
+            </div>
+          </motion.div>
+        )}
+        {result && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={result.ok ? 'ok-text' : 'err'}>
+            {result.ok ? `Imported ${result.counts?.letters ?? 0} letters, ${result.counts?.photos ?? 0} photos, ${result.counts?.songs ?? 0} songs and ${result.counts?.stickers ?? 0} desktop items.` : result.error}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.section>
+  );
 }

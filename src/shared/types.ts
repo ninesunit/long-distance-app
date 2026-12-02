@@ -311,7 +311,7 @@ export type BusMsg =
   | { t: 'cat-say'; text: string }
   | { t: 'tap-local'; kind: 'think' | 'kiss' | 'hug' | 'boop' | 'goodnight' }
   | { t: 'hold-local'; on: boolean }
-  | { t: 'player'; cmd: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'seek' | 'song'; arg?: any }
+  | { t: 'player'; cmd: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'seek' | 'song' | 'shuffle'; arg?: any }
   | { t: 'player-state'; time: number; duration: number; songId: string | null; playing: boolean; level: number }
   | { t: 'walkie-state'; tx: boolean; rx: boolean };
 
