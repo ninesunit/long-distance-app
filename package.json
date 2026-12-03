@@ -1,6 +1,6 @@
 {
   "name": "long-distance-app",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "A cozy pixel desktop cat for one or two. Peer-to-peer, no servers, no limits.",
   "main": "dist/main/main/index.js",
   "author": "Ninesunit",

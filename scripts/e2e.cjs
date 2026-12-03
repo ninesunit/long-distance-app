@@ -144,11 +144,20 @@ async function launch(profile) {
     let [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
 
     // ---- fling: throw the cat, it tumbles, bounces and lands ----
-    await leader.evaluate(() => {
-      const s = window.__ldEngine.sim;
-      s.grab();
-      s.drag(window.innerWidth / 2, 300, 0);
-      s.release(900, 1600);
+    await leader.evaluate(async () => {
+      const e = window.__ldEngine;
+      const b = e.catBox;
+      let x = b.x + b.w / 2;
+      let y = b.y + b.h / 2;
+      e.pointerDown(x, y, 0);
+      // up and a little to the side: a toss, not a throw across
+      for (let k = 0; k < 8; k++) {
+        x += 6;
+        y -= 30;
+        e.pointerMove(x, y);
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      e.pointerUp(x, y);
     });
     await wait(120);
     const spinning = await leader.evaluate(() => Math.abs(window.__ldEngine.sim.rot) > 0.05 && window.__ldEngine.sim.mode === 'fall');
@@ -157,16 +166,31 @@ async function launch(profile) {
     ok('the thrown cat bounces off the walls and lands', true);
 
     // ---- throw it hard at the side edge: it sails over to the other screen ----
-    await leader.evaluate(() => {
-      const s = window.__ldEngine.sim;
-      s.grab();
-      s.drag(window.innerWidth - 120, 260, 0);
-      s.release(3200, 500);
+    // with real pointer events, as a person throws it (this once had zero throw speed)
+    await leader.evaluate(async () => {
+      const e = window.__ldEngine;
+      e.sim.x = window.innerWidth * 0.4;
+      await new Promise((r) => setTimeout(r, 300));
+      const b = e.catBox;
+      let x = b.x + b.w / 2;
+      const y = b.y + b.h / 2;
+      e.pointerDown(x, y, 0);
+      for (let k = 0; k < 8; k++) {
+        x += 45;
+        e.pointerMove(x, y - k * 6);
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      e.pointerUp(x, y - 48);
+      window.__throwDbg = { hit: !!b.w, mode: e.sim.mode, vx: e.sim.vx, exiting: e.sim.isExiting, can: e['canSendOver']() };
     });
     {
       const thrower = leader;
       const catcher = follower;
-      await until(async () => (await vis(catcher)) && !(await vis(thrower)), 15000, 'thrown over');
+      await until(async () => (await vis(catcher)) && !(await vis(thrower)), 15000, 'thrown over').catch(async (err) => {
+        console.log('  thrower', await catDiag(thrower));
+        console.log('  catcher', await catDiag(catcher));
+        throw err;
+      });
       const how = await catcher.evaluate(() => window.__ldEngine['catHome']?.how);
       ok('a hard throw at the edge sends the cat flying to the other screen', how === 'fling', `how=${how}`);
       await until(async () => (await catcher.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing after the throw');
@@ -277,7 +301,12 @@ async function launch(profile) {
     [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
     const noCatHub = follower === ovA ? hubA : hubB;
     await noCatHub.evaluate(() => window.ld.bus({ t: 'spawn-toy', kind: 'fish' }));
-    await until(async () => (await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'fish'))), 8000, 'toy on cat screen');
+    await until(async () => (await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'fish'))), 8000, 'toy on cat screen').catch(async (err) => {
+      console.log('  leader', await catDiag(leader));
+      console.log('  follower', await catDiag(follower));
+      console.log('  fish recs', JSON.stringify(await leader.evaluate(async () => (await window.ld.list('toys')).filter((r) => r.data.kind === 'fish').map((r) => ({ ...r.data, del: r.deleted })))));
+      throw err;
+    });
     await wait(800);
     const strayHere = await follower.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'fish'));
     ok('food sent from the other computer only shows where the cat is', !strayHere);

@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import { DocStore } from './docstore';
 import { BlobStore } from './blobs';
 import { Link, tcpDialer } from './link';
-import { Sync } from './sync';
+import { Sync, acksChunks } from './sync';
 import { HLC } from '../../shared/hlc';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ld-test-'));
@@ -69,14 +69,14 @@ afterEach(async () => {
   for (const n of nodes.splice(0)) await n.link.stop();
 });
 
-async function makePair(opts: { secretB?: string } = {}) {
+async function makePair(opts: { secretB?: string; version?: string } = {}) {
   const couple = 'c-' + crypto.randomBytes(4).toString('hex');
   const secret = crypto.randomBytes(32).toString('hex');
   const mk = (dev: string, sec: string, partner: string | null): Node => {
     const dir = tmp();
     const store = new DocStore(path.join(dir, 'data'), dev);
     const blobs = new BlobStore(path.join(dir, 'blobs'));
-    const link = new Link({ deviceId: dev, coupleId: couple, secret: sec, name: dev, partnerId: partner });
+    const link = new Link({ deviceId: dev, coupleId: couple, secret: sec, name: dev, partnerId: partner, version: opts.version });
     const sync = new Sync(link, store, blobs);
     const n = { store, blobs, link, sync };
     nodes.push(n);
@@ -120,6 +120,88 @@ describe('Link + Sync', () => {
     a.link.setDialer(tcpDialer('127.0.0.1', pb));
     await until(() => b.blobs.has(id), 8000);
     expect(b.blobs.read(id).equals(big)).toBe(true);
+  });
+
+  it('paces big transfers with acks, so small messages still get through', async () => {
+    const { a, b, pb } = await makePair({ version: '1.7.1' });
+    const big = crypto.randomBytes(3 * 1024 * 1024 + 123);
+    const id = a.blobs.put(big, 'mp4');
+    a.store.put('gifts', 'g1', { kind: 'file', blob: id, name: 'x.mp4', from: 'aaaa', to: 'bbbb', at: 1 });
+    const got: any[] = [];
+    b.sync.on('live', (m) => got.push(m));
+    a.link.setDialer(tcpDialer('127.0.0.1', pb));
+    await until(() => a.link.connected);
+    await wait(30);
+    a.sync.sendLive({ t: 'tap', by: 'aaaa', kind: 'think' });
+    await until(() => got.length === 1, 4000);
+    await until(() => b.blobs.has(id), 15000);
+    expect(b.blobs.read(id).equals(big)).toBe(true);
+  });
+
+  it('on a slow link a file transfer does not hold up small messages', async () => {
+    // a proxy that lets ~300 KB/s through and buffers the rest, like the tailnet relay
+    const net = await import('net');
+    const RATE = 300 * 1024;
+    const { a, b, pb } = await makePair({ version: '1.7.1' });
+    const proxy = net.createServer((client) => {
+      const up = net.connect(pb, '127.0.0.1');
+      const q: Buffer[] = [];
+      const tick = setInterval(() => {
+        let budget = RATE / 100;
+        while (budget > 0 && q.length) {
+          const c = q[0];
+          if (c.length <= budget) {
+            up.write(c);
+            budget -= c.length;
+            q.shift();
+          } else {
+            up.write(c.subarray(0, budget));
+            q[0] = c.subarray(budget);
+            budget = 0;
+          }
+        }
+      }, 10);
+      client.on('data', (d) => q.push(Buffer.from(d)));
+      up.on('data', (d) => client.write(d));
+      const end = () => {
+        clearInterval(tick);
+        client.destroy();
+        up.destroy();
+      };
+      client.on('close', end);
+      up.on('close', end);
+      client.on('error', end);
+      up.on('error', end);
+    });
+    await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', () => r()));
+    const pp = (proxy.address() as any).port;
+    try {
+      const big = crypto.randomBytes(2 * 1024 * 1024);
+      const id = a.blobs.put(big, 'mp4');
+      const got: number[] = [];
+      b.sync.on('live', () => got.push(Date.now()));
+      a.link.setDialer(tcpDialer('127.0.0.1', pp));
+      await until(() => a.link.connected && b.link.connected, 8000);
+      a.store.put('gifts', 'g1', { kind: 'file', blob: id, name: 'x.mp4', from: 'aaaa', to: 'bbbb', at: 1 });
+      await wait(1500);
+      const t0 = Date.now();
+      a.sync.sendLive({ t: 'tap', by: 'aaaa', kind: 'think' });
+      await until(() => got.length === 1, 10000);
+      const lag = got[0] - t0;
+      expect(lag).toBeLessThan(1500);
+      await until(() => b.blobs.has(id), 20000);
+    } finally {
+      proxy.close();
+    }
+  }, 30000);
+
+  it('knows which partner versions ack chunks', () => {
+    expect(acksChunks('1.7.1')).toBe(true);
+    expect(acksChunks('1.8.0')).toBe(true);
+    expect(acksChunks('2.0.0')).toBe(true);
+    expect(acksChunks('1.7.0')).toBe(false);
+    expect(acksChunks('1.6.9')).toBe(false);
+    expect(acksChunks(undefined)).toBe(false);
   });
 
   it('rejects a partner with the wrong secret', async () => {

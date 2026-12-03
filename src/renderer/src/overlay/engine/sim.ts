@@ -525,8 +525,9 @@ export class PetSim {
   flingOut(dir: 1 | -1, vy = 300) {
     if (this.gone) return;
     const S = this.env.scale();
-    this.vx = dir * Math.max(1300, Math.abs(this.vx)) * (S / 2);
-    this.vy = clamp(vy, 200, 1400);
+    // slow enough that you see it sail out, fast enough to look thrown
+    this.vx = dir * 520 * (S / 2);
+    this.vy = clamp(vy, 380, 900);
     this.spin = dir * 7;
     this.exiting = dir;
     this.perch = null;
@@ -534,6 +535,19 @@ export class PetSim {
     this.plan = null;
     this.env.sound('whoosh');
     this.set('fall');
+  }
+
+  /** Thrown hard towards a side edge: it keeps going until it is over there. */
+  aimOut(dir: 1 | -1) {
+    if (this.mode !== 'fall' || this.gone) return;
+    const S = this.env.scale();
+    this.exiting = dir;
+    if (Math.sign(this.vx) !== dir || Math.abs(this.vx) < 700 * (S / 2)) this.vx = dir * 700 * (S / 2);
+    this.env.sound('whoosh');
+  }
+
+  get isExiting() {
+    return this.exiting !== 0;
   }
 
   /** Thrown over from the partner's screen: it comes flying in and lands. */
