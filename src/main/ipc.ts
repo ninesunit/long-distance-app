@@ -15,6 +15,9 @@ import {
   toggleDock,
   dockDragStart,
   dockDragEnd,
+  dockSavePos,
+  isDockVertical,
+  setDockVertical,
   setDockMini,
   isDockMini,
 } from './windows';
@@ -101,7 +104,7 @@ export function registerIpc(core: Core) {
     if (!d) return;
     const [x, y] = d.getPosition();
     const cur = core.settings.data.prefs.dock;
-    core.settings.data.prefs.dock = isDockMini() ? { ...cur, mini: true, mx: x, my: y } : { ...cur, mini: false, x, y };
+    core.settings.data.prefs.dock = isDockMini() ? { ...cur, mini: true, mx: x, my: y } : { ...cur, mini: false, ...dockSavePos({ x, y }) };
     core.settings.save();
   };
   ipcMain.on('win:dock-drag-start', () => dockDragStart());
@@ -115,7 +118,7 @@ export function registerIpc(core: Core) {
     saveDock();
     return r;
   });
-  ipcMain.handle('win:dock-state', () => ({ mini: isDockMini() }));
+  ipcMain.handle('win:dock-state', () => ({ mini: isDockMini(), vertical: isDockVertical() }));
   ipcMain.on('win:toggle-dock', () => toggleDock());
   ipcMain.on('laser:set', (_e, on: boolean) => setLaser(!!on));
   ipcMain.on('win:hub', (_e, action: 'hide' | 'minimize' | 'maximize') => {
@@ -135,12 +138,15 @@ export function registerIpc(core: Core) {
   // ---- prefs ------------------------------------------------------------------
   ipcMain.handle('prefs:get', () => core.settings.data.prefs);
   ipcMain.handle('prefs:set', (_e, patch: Partial<Prefs>) => {
-    const prefs = { ...core.settings.data.prefs, ...patch };
+    const cur = core.settings.data.prefs;
+    // the dock entry is merged: the renderer's copy may not have the latest position
+    const prefs = { ...cur, ...patch, ...(patch.dock ? { dock: { ...cur.dock, ...patch.dock } } : {}) };
     core.settings.data.prefs = prefs;
     core.settings.save();
     if ('launchAtLogin' in patch && app.isPackaged)
       app.setLoginItemSettings({ openAtLogin: !!prefs.launchAtLogin, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath });
     if ('laserHotkey' in patch || 'walkieHotkey' in patch) applyHotkeys(prefs);
+    if (patch.dock) setDockVertical(prefs.dock.edge === 'right', prefs.dock);
     broadcast('bus', { t: 'prefs', prefs } satisfies BusMsg);
     return prefs;
   });
@@ -169,6 +175,39 @@ export function registerIpc(core: Core) {
   });
   ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(String(text ?? '')));
   ipcMain.handle('clipboard:read', () => clipboard.readText());
+  // links the partner sent in a parcel: any web page, nothing else
+  ipcMain.handle('shell:openWeb', (_e, url: string) => {
+    try {
+      const u = new URL(String(url));
+      if (u.protocol === 'https:' || u.protocol === 'http:') shell.openExternal(u.toString());
+    } catch {}
+  });
+  // Open-Meteo: free, no key. Only the city name typed in Settings and the
+  // saved coordinates are sent.
+  ipcMain.handle('geo:search', async (_e, name: string) => {
+    try {
+      const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&format=json&name=${encodeURIComponent(String(name).slice(0, 80))}`);
+      const j: any = await r.json();
+      return (j.results ?? []).map((x: any) => ({
+        name: [x.name, x.admin1 && x.admin1 !== x.name ? x.admin1 : null, x.country].filter(Boolean).join(', '),
+        lat: x.latitude,
+        lon: x.longitude,
+        tz: x.timezone,
+      }));
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('wx:get', async (_e, lat: number, lon: number) => {
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${Number(lat).toFixed(3)}&longitude=${Number(lon).toFixed(3)}&current=temperature_2m,weather_code,is_day`);
+      const j: any = await r.json();
+      const c = j.current;
+      return c ? { temp: c.temperature_2m, code: c.weather_code, day: !!c.is_day, at: Date.now() } : null;
+    } catch {
+      return null;
+    }
+  });
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('desk:get', () => lastDesk);
   ipcMain.on('log:error', (_e, where: string, msg: string) => logError(String(where), String(msg)));

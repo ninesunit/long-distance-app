@@ -17,7 +17,11 @@ import {
 } from '../lib/api';
 import { play, applyVolumes } from '../lib/sfx';
 import { iconPath } from '../lib/sprites';
-import type { CatHome, GameRec, Note, PetData, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
+import { trinketById } from '../lib/trinkets';
+import { flagLabel, myTz, wxFeel } from '../lib/couple';
+import { todayKey } from '../lib/time';
+import { ClockBadge, FoundGift, Parcel, type Found } from './CoupleBits';
+import type { CatHome, CoupleInfo, DatePlan, FocusRec, GameRec, Gift, Note, PetData, Person, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
 
 interface ToastItem {
   id: number;
@@ -55,6 +59,10 @@ export default function OverlayApp() {
   const [myHold, setMyHold] = useState(false);
   const [levelUp, setLevelUp] = useState<number | null>(null);
   const [goodnight, setGoodnight] = useState<string | null>(null);
+  const [found, setFound] = useState<Found | null>(null);
+  const [party, setParty] = useState<{ title: string; sub: string } | null>(null);
+  const [shownParcels, setShownParcels] = useState<string[]>([]);
+  const parcelX = useRef(new Map<string, number>());
   const id = useIdentity();
   const status = useStatus();
   const [prefs] = usePrefs();
@@ -62,6 +70,13 @@ export default function OverlayApp() {
   const { recs: toys } = useCollection<Toy>('toys');
   const player = useRecord<PlayerState>('couple', 'player');
   const catHome = useRecord<CatHome>('couple', 'cat');
+  const meRec = useRecord<Person>('people', id?.deviceId ?? '_');
+  const partnerRec = useRecord<Person>('people', id?.partnerId ?? '_');
+  const focusRec = useRecord<FocusRec>('couple', 'focus');
+  const coupleRec = useRecord<CoupleInfo>('couple', 'main');
+  const { recs: dates } = useCollection<DatePlan>('dates');
+  const { recs: gifts } = useCollection<Gift>('gifts');
+  const { recs: notes } = useCollection<Note>('notes');
   const laserRef = useRef(false);
   const interactive = useRef(false);
   const partnerName = id?.partnerName || 'Your partner';
@@ -92,6 +107,16 @@ export default function OverlayApp() {
           toast({ title: `${cat} is dizzy from all the running`, body: `Too much back and forth. Try again in ${secs ?? 30} seconds.`, icon: 'cat' });
         }
         if (ev === 'busy') toast({ title: `${cat} needs a breather`, body: 'It has been called back and forth too often.', icon: 'cat' });
+      },
+      foundGift: (item, x) => {
+        setFound({ item, x, key: Date.now() });
+        play('sparkle');
+      },
+      nudged: (kind) => {
+        const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+        const name = getIdentity()?.partnerName || 'your partner';
+        if (kind === 'break') toast({ title: `${cat} thinks it is break time`, body: 'Two hours straight at the computer. Stretch and grab some water.', icon: 'cat' });
+        if (kind === 'letter') toast({ title: `${cat} misses ${name}`, body: 'Nobody has written today. A letter, or a tap on the heart?', icon: 'letter', page: 'letters' });
       },
     });
     engine.current = e;
@@ -159,6 +184,143 @@ export default function OverlayApp() {
   useEffect(() => {
     if (engine.current) engine.current.climb = prefs.climbWindows !== false;
   }, [prefs.climbWindows]);
+  useEffect(() => {
+    if (engine.current) engine.current.dockSide = prefs.dock?.edge === 'right' ? 'right' : 'bottom';
+  }, [prefs.dock?.edge]);
+
+  // ---- where each of us is: time zone and weather -----------------------------------
+  useEffect(() => {
+    if (!id?.deviceId || !meRec) return;
+    const tz = myTz();
+    if (meRec.data.tz !== tz) ld.patch('people', id.deviceId, { tz });
+  }, [id?.deviceId, meRec?.data.tz, !!meRec]);
+  const lat = meRec?.data.lat;
+  const lon = meRec?.data.lon;
+  useEffect(() => {
+    if (!id?.deviceId || lat == null || lon == null) return;
+    const get = () =>
+      ld.weather(lat, lon).then((wx: any) => {
+        if (wx) ld.patch('people', id.deviceId, { wx });
+      });
+    const last = getCached<Person>('people', id.deviceId)?.data.wx?.at ?? 0;
+    const first = setTimeout(get, Date.now() - last > 25 * 60_000 ? 3000 : 25 * 60_000 - (Date.now() - last));
+    const i = setInterval(get, 30 * 60_000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(i);
+    };
+  }, [id?.deviceId, lat, lon]);
+  useEffect(() => {
+    if (engine.current) engine.current.weather = wxFeel(meRec?.data.wx);
+  }, [meRec?.data.wx]);
+
+  // ---- the partner's status flag: the cat dresses up for it -------------------------------
+  const pFlag = id?.partnerId && partnerRec?.data.flag && Date.now() - (partnerRec.data.flagAt ?? 0) < 12 * 3_600_000 ? partnerRec.data.flag : null;
+  const prevFlag = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (engine.current) engine.current.partnerFlag = pFlag;
+    if (prevFlag.current !== undefined && pFlag && pFlag !== prevFlag.current) {
+      const cat = pet?.data.name || 'The cat';
+      const extra = { studying: `${cat} put on reading glasses to keep you company.`, gaming: `${cat} grabbed its headphones.`, eating: `${cat} is having a snack too.`, hugs: `${cat} is holding up a little sign for you.`, afk: `${cat} will nap until they are back.` }[pFlag];
+      toast({ title: `${partnerName}: ${flagLabel(pFlag)}`, body: extra, icon: pFlag === 'hugs' ? 'hug' : 'cat' });
+    }
+    prevFlag.current = pFlag;
+  }, [pFlag]);
+
+  // ---- focus together ---------------------------------------------------------------------
+  const focus = focusRec?.data;
+  const focusOn = !!focus && focus.state === 'running' && Date.now() < focus.startAt + focus.mins * 60_000;
+  useEffect(() => {
+    if (engine.current) engine.current.focus = focusOn;
+  }, [focusOn]);
+  useEffect(() => {
+    if (!focus) return;
+    if (focus.state === 'running') {
+      const left = focus.startAt + focus.mins * 60_000 - Date.now();
+      if (left <= 0) {
+        ld.patch('couple', 'focus', { state: 'done', endedAt: Date.now() });
+        return;
+      }
+      const t = setTimeout(() => ld.patch('couple', 'focus', { state: 'done', endedAt: Date.now() }), left + 200);
+      return () => clearTimeout(t);
+    }
+    // finished or stopped: say so once
+    const key = `${focus.startAt}:${focus.state}`;
+    if (localStorage.getItem('ld-focus-seen') === key) return;
+    localStorage.setItem('ld-focus-seen', key);
+    if (Date.now() - (focus.endedAt ?? 0) > 10 * 60_000) return;
+    const cat = pet?.data.name || 'The cat';
+    if (focus.state === 'done') {
+      engine.current?.focusReward();
+      play('levelUp');
+      toast({ title: `${focus.mins} minutes of focus, done`, body: id?.partnerId ? `You stayed with it together. ${cat} is proud of you both (+40 XP).` : `${cat} is proud of you (+40 XP).`, icon: 'star' });
+    } else {
+      const who = focus.endedBy === id?.deviceId ? 'You' : partnerName;
+      play('toggleOff');
+      toast({ title: `${who} ended the focus session early`, body: 'No bonus this time. Try again when you are ready.', icon: 'cat' });
+    }
+  }, [focus?.state, focus?.startAt]);
+
+  // ---- countdowns that reach zero, and the anniversary ---------------------------------------
+  useEffect(() => {
+    const check = () => {
+      const seen: string[] = JSON.parse(localStorage.getItem('ld-celebrated') || '[]');
+      const now = Date.now();
+      let hit: { key: string; title: string; sub: string } | null = null;
+      for (const d of dates) {
+        if (d.data.at <= now && now - d.data.at < 12 * 3_600_000 && !seen.includes(d.id)) hit = { key: d.id, title: d.data.title, sub: d.data.place ? `It's time. ${d.data.place}` : "It's time!" };
+      }
+      const ann = coupleRec?.data.anniversary;
+      if (!hit && ann && ann.slice(5) === todayKey().slice(5) && ann < todayKey()) {
+        const key = `anniv:${todayKey().slice(0, 4)}`;
+        const years = Number(todayKey().slice(0, 4)) - Number(ann.slice(0, 4));
+        if (!seen.includes(key)) hit = { key, title: 'Happy anniversary', sub: `${years} year${years === 1 ? '' : 's'} together today` };
+      }
+      if (!hit) return;
+      localStorage.setItem('ld-celebrated', JSON.stringify([...seen, hit.key].slice(-100)));
+      engine.current?.celebrate();
+      setParty({ title: hit.title, sub: hit.sub });
+      setTimeout(() => setParty(null), 7000);
+    };
+    check();
+    const i = setInterval(check, 20_000);
+    return () => clearInterval(i);
+  }, [dates, coupleRec?.data.anniversary]);
+
+  // ---- a gentle nudge in the evening if nobody has written or tapped today --------------------
+  useEffect(() => {
+    const check = () => {
+      const me = getIdentity()?.deviceId;
+      if (!getIdentity()?.partnerId || !me || new Date().getHours() < 18) return;
+      const day = todayKey();
+      if (localStorage.getItem('ld-nudge-day') === day) return;
+      const start = new Date().setHours(0, 0, 0, 0);
+      const wrote = notes.some((n) => n.data.by === me && n.data.at >= start);
+      const tapped = Number(localStorage.getItem('ld-last-tap') || 0) >= start;
+      if (wrote || tapped) return;
+      localStorage.setItem('ld-nudge-day', day);
+      engine.current?.nudge('letter');
+    };
+    const i = setInterval(check, 5 * 60_000);
+    return () => clearInterval(i);
+  }, [notes]);
+
+  // ---- parcels from the partner ---------------------------------------------------------------
+  useEffect(() => {
+    const me = id?.deviceId;
+    if (!me) return;
+    const incoming = gifts.filter((g) => g.data.to === me && g.data.from !== me && !g.data.openedAt).map((g) => g.id);
+    const fresh = incoming.filter((gid) => !shownParcels.includes(gid));
+    if (!fresh.length) return;
+    const e = engine.current;
+    for (const gid of fresh) {
+      const nearCat = e && e.catVisible ? e.catScreen.x + (Math.random() < 0.5 ? -1 : 1) * 110 : innerWidth * (0.3 + Math.random() * 0.4);
+      parcelX.current.set(gid, nearCat);
+    }
+    setShownParcels((l) => [...l, ...fresh].slice(-3));
+    play('whoosh');
+    toast({ title: fresh.length > 1 ? `${partnerName} sent you ${fresh.length} parcels` : `${partnerName} sent you a parcel`, body: 'It is waiting on your desktop.', icon: 'heart' });
+  }, [gifts, id?.deviceId]);
 
   // The solo cat needs a pet record even before pairing.
   useEffect(() => {
@@ -218,7 +380,11 @@ export default function OverlayApp() {
       play(m.on ? 'laser' : 'toggleOff');
     }
     if (m.t === 'cat-call-local') e.callCat();
-    if (m.t === 'tap-local') e.applyTap(m.kind);
+    if (m.t === 'cat-deliver') e.deliver();
+    if (m.t === 'tap-local') {
+      e.applyTap(m.kind);
+      localStorage.setItem('ld-last-tap', String(Date.now()));
+    }
     if (m.t === 'hold-local') {
       e.myHold = m.on;
       setMyHold(m.on);
@@ -533,6 +699,85 @@ export default function OverlayApp() {
             <div>
               <b>Level {levelUp}</b>
               <span>{pet?.data.name ?? 'Your cat'} grew up a little. New outfits unlocked.</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {prefs.clockBadge !== false && id?.partnerId && (
+          <ClockBadge
+            key="clock"
+            me={meRec?.data}
+            partner={partnerRec?.data}
+            partnerName={partnerName}
+            onHide={() => {
+              ld.setPrefs({ clockBadge: false });
+              toast({ title: 'Clock sign hidden', body: 'Turn it back on in Settings.', icon: 'settings', page: 'settings' });
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {found && engine.current && (
+          <FoundGift
+            key={found.key}
+            found={found}
+            ground={engine.current.catScreen.ground}
+            catName={pet?.data.name || 'The cat'}
+            partnerName={id?.partnerId ? partnerName : null}
+            onKeep={() => {
+              const me = getIdentity()?.deviceId ?? 'me';
+              ld.put('gifts', `g${Date.now().toString(36)}`, { kind: 'trinket', item: found.item, from: me, to: me, at: Date.now(), openedAt: Date.now() } satisfies Gift);
+              play('success');
+              toast({ title: `The ${trinketById(found.item).label} is on your shelf`, body: 'See everything it found on the cat page.', icon: 'star', page: 'cat' });
+              setFound(null);
+            }}
+            onSend={() => {
+              const me = getIdentity()?.deviceId ?? 'me';
+              ld.put('gifts', `g${Date.now().toString(36)}`, { kind: 'trinket', item: found.item, from: me, to: getIdentity()?.partnerId ?? '', at: Date.now() } satisfies Gift);
+              const carrying = engine.current?.deliver();
+              const cat = pet?.data.name || 'The cat';
+              play('whoosh');
+              toast({ title: carrying ? `${cat} is taking it to ${partnerName}` : `Sent to ${partnerName}`, body: status?.link === 'connected' ? undefined : 'It arrives as soon as they are online.', icon: 'heart' });
+              setFound(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {engine.current &&
+          shownParcels.map((gid) => {
+            const rec = gifts.find((g) => g.id === gid);
+            if (!rec) return null;
+            return (
+              <Parcel
+                key={gid}
+                rec={rec}
+                x={parcelX.current.get(gid) ?? innerWidth / 2}
+                ground={engine.current!.catScreen.ground}
+                from={partnerName}
+                onOpened={() => setShownParcels((l) => l.filter((x) => x !== gid))}
+              />
+            );
+          })}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {party && (
+          <motion.div
+            className="ov-levelup ov-party"
+            initial={{ opacity: 0, scale: 0.5, y: 40 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.8, y: -30 }}
+            transition={{ type: 'spring', stiffness: 260, damping: 14 }}
+          >
+            <img className="px" src={iconPath('dates')} />
+            <div>
+              <b>{party.title}</b>
+              <span>{party.sub}</span>
             </div>
           </motion.div>
         )}

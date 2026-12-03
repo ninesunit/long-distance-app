@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ld, useIdentity, usePrefs, useStatus, refreshIdentity } from '../../lib/api';
+import { ld, useIdentity, usePrefs, useRecord, useStatus, refreshIdentity } from '../../lib/api';
 import { play, type SfxId } from '../../lib/sfx';
-import { Icon, Modal, PageHeader, Slider, Spinner, Toggle, rise, stagger } from '../../ui/kit';
+import { Icon, Modal, PageHeader, Segmented, Slider, Spinner, Toggle, rise, stagger } from '../../ui/kit';
 import { ago } from '../../lib/time';
-import type { HubPage, ImportProgress } from '@shared/types';
+import type { HubPage, ImportProgress, Person } from '@shared/types';
 
 export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any) => void }) {
   const id = useIdentity();
@@ -182,6 +182,8 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
         ))}
       </motion.section>
 
+      {id && <WhereYouAre me={id.deviceId} partnerName={id.partnerName} />}
+
       <motion.section className="card set-section" variants={rise}>
         <h3>Cat and desktop</h3>
         <div className="set-row">
@@ -193,6 +195,23 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
           <span>Climb on app windows</span>
           <Toggle on={prefs.climbWindows} onChange={(v) => setPrefs({ climbWindows: v })} />
         </div>
+        <div className="set-row">
+          <span>Dock layout</span>
+          <Segmented
+            value={prefs.dock?.edge === 'right' ? 'right' : 'bottom'}
+            options={[
+              { id: 'bottom', label: 'Horizontal' },
+              { id: 'right', label: 'Vertical' },
+            ]}
+            onChange={(v) => setPrefs({ dock: { edge: v } as any })}
+          />
+        </div>
+        {id?.partnerId && (
+          <div className="set-row">
+            <span>Clock and distance sign on the desktop</span>
+            <Toggle on={prefs.clockBadge !== false} onChange={(v) => setPrefs({ clockBadge: v })} />
+          </div>
+        )}
         <div className="set-row">
           <span>Show the dock</span>
           <button className="btn sm" onClick={() => ld.toggleDock()}>
@@ -486,6 +505,80 @@ function ImportCard() {
           </motion.div>
         )}
       </AnimatePresence>
+    </motion.section>
+  );
+}
+
+/** Your city: for the clock sign's distance and for weather the cat reacts to. */
+function WhereYouAre({ me, partnerName }: { me: string; partnerName: string | null }) {
+  const rec = useRecord<Person>('people', me);
+  const p = rec?.data;
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState<{ name: string; lat: number; lon: number; tz: string }[] | null>(null);
+  const [err, setErr] = useState('');
+  const search = async () => {
+    if (!q.trim()) return;
+    setBusy(true);
+    setErr('');
+    const r = await ld.geoSearch(q.trim());
+    setBusy(false);
+    if (!r) return setErr('Could not look that up. Are you online?');
+    if (!r.length) return setErr('No place found with that name.');
+    setResults(r);
+  };
+  const choose = (r: { name: string; lat: number; lon: number }) => {
+    // two decimals is about a kilometre: plenty for a distance and the weather
+    ld.patch('people', me, { city: r.name, lat: Math.round(r.lat * 100) / 100, lon: Math.round(r.lon * 100) / 100, wx: null });
+    setResults(null);
+    setQ('');
+    play('success');
+  };
+  return (
+    <motion.section className="card set-section" variants={rise}>
+      <h3>Where you are</h3>
+      <div className="muted small">
+        Your city {partnerName ? `shows ${partnerName} how far apart you are, and ` : ''}lets the cat react to your weather (it shivers in the cold and flops flat when it is hot). Only the
+        rounded location of the city is saved. Lookups use the free Open-Meteo service.
+      </div>
+      {p?.city && (
+        <div className="set-row">
+          <span>
+            <b>{p.city}</b>
+          </span>
+          <button
+            className="btn sm ghost"
+            onClick={() => {
+              ld.patch('people', me, { city: null, lat: null, lon: null, wx: null });
+              play('toggleOff');
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      )}
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          search();
+        }}
+      >
+        <input className="input grow" placeholder={p?.city ? 'Change city' : 'Your city, for example Manila'} value={q} maxLength={80} onChange={(e) => setQ(e.target.value)} />
+        <button className="btn" disabled={!q.trim() || busy}>
+          {busy ? 'Looking...' : 'Find'}
+        </button>
+      </form>
+      {err && <div className="small" style={{ color: 'var(--rose-d)' }}>{err}</div>}
+      {results && (
+        <div className="city-results">
+          {results.map((r) => (
+            <button key={`${r.lat},${r.lon}`} className="btn sm ghost" onClick={() => choose(r)}>
+              {r.name}
+            </button>
+          ))}
+        </div>
+      )}
     </motion.section>
   );
 }

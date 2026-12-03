@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ld, bus, useCollection, useNow, useRecord } from '../../lib/api';
+import { ld, bus, useCollection, useIdentity, useNow, useRecord } from '../../lib/api';
 import { play } from '../../lib/sfx';
 import { ACCESSORIES, TOYS, toyDef, toyPath, accPath, type ToyCategory } from '../../lib/sprites';
 import { currentNeeds, levelProgress, moodOf, DEFAULT_PET } from '../../lib/needs';
 import { Bar, CatPreview, Icon, PageHeader, Segmented, rise, stagger } from '../../ui/kit';
 import { ago } from '../../lib/time';
 import { BREEDS, breedById } from '../../lib/coat';
-import type { HubPage, PetData, Toy } from '@shared/types';
+import { trinketById, trinketUrl } from '../../lib/trinkets';
+import type { Gift, HubPage, PetData, Toy } from '@shared/types';
 
 const CATS: { id: ToyCategory; label: string }[] = [
   { id: 'treats', label: 'Treats' },
@@ -22,6 +23,12 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
   const petRec = useRecord<PetData>('pet', 'main');
   const pet = petRec?.data ?? DEFAULT_PET;
   const { recs: toys } = useCollection<Toy>('toys');
+  const { recs: gifts } = useCollection<Gift>('gifts');
+  const ident = useIdentity();
+  const shelf = useMemo(
+    () => gifts.filter((g) => g.data.kind === 'trinket' && g.data.openedAt).sort((a, b) => b.data.at - a.data.at),
+    [gifts]
+  );
   const [hoverAcc, setHoverAcc] = useState<string | null | undefined>(undefined);
   const [cat, setCat] = useState<ToyCategory>('treats');
   const [editing, setEditing] = useState(false);
@@ -182,6 +189,30 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
             );
           })}
         </div>
+      </motion.section>
+
+      <motion.section className="card" variants={rise}>
+        <div className="row section-head">
+          <h3>Trinket shelf</h3>
+          <span className="muted small">Every few hours {pet.name} finds something and brings it to you. Keep it, or send it over.</span>
+        </div>
+        {shelf.length ? (
+          <div className="shelf">
+            {shelf.map((g, i) => {
+              const t = trinketById(g.data.item);
+              const who = g.data.from === g.data.to ? (g.data.to === ident?.deviceId ? `found by ${pet.name}` : `${ident?.partnerName ?? 'partner'}'s, found by ${pet.name}`) : g.data.from === ident?.deviceId ? `you gave it` : `from ${ident?.partnerName ?? 'your partner'}`;
+              return (
+                <motion.div key={g.id} className="shelf-item" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i, 12) * 0.03 }} title={`${t.label}, ${who}`}>
+                  <img className="px" src={trinketUrl(t, 4)} />
+                  <b>{t.label}</b>
+                  <span>{who}</span>
+                </motion.div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="faint small">Nothing yet. Leave the cat to wander and it will turn up with something.</div>
+        )}
       </motion.section>
 
       <motion.section className="card" variants={rise}>

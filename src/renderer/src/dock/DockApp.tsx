@@ -10,16 +10,18 @@ import {
   usePrefs,
   useRecord,
   useStatus,
+  useNow,
   sendLive,
   getIdentity,
 } from '../lib/api';
+import { FLAGS, flagLabel } from '../lib/couple';
 import { play, applyVolumes } from '../lib/sfx';
 import { setAmbience, type AmbienceId } from '../lib/ambience';
 import { iconPath } from '../lib/sprites';
 import { Player } from './player';
 import { Walkie } from './walkie';
 import { todayKey } from '../lib/time';
-import type { Answer, CatHome, HubPage, Note, PetData, Person, PlayerState, RoomState } from '@shared/types';
+import type { Answer, CatHome, FlagId, FocusRec, Gift, HubPage, Note, PetData, Person, PlayerState, RoomState } from '@shared/types';
 
 const NAV: { id: HubPage; icon: string; label: string }[] = [
   { id: 'cat', icon: 'cat', label: 'Cat' },
@@ -51,7 +53,18 @@ export default function DockApp() {
   const [walkieTx, setWalkieTx] = useState(false);
   const [walkieRx, setWalkieRx] = useState(false);
   const [partnerTalking, setPartnerTalking] = useState(false);
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenuRaw] = useState<null | 'heart' | 'flag' | 'focus'>(null);
+  const setMenu = (v: boolean | ((m: boolean) => boolean), which: 'heart' | 'flag' | 'focus' = 'heart') => {
+    setMenuRaw((cur) => {
+      const open = typeof v === 'function' ? v(cur === which) : v;
+      return open ? which : cur === which || !open ? null : cur;
+    });
+  };
+  const [note, setNote] = useState<string | null>(null);
+  const [vertical, setVertical] = useState(false);
+  const meRec = useRecord<Person>('people', id?.deviceId ?? '_');
+  const focusRec = useRecord<FocusRec>('couple', 'focus');
+  const now = useNow(1000);
   const [holding, setHolding] = useState(false);
   const [holdProg, setHoldProg] = useState(0);
   const [partnerHold, setPartnerHold] = useState(false);
@@ -80,10 +93,15 @@ export default function DockApp() {
     });
     const offBlob = ld.onBlob(() => player.current?.setState(playerRec?.data ?? null));
     setTimeout(() => setVisible(true), 300);
-    ld.dockState().then((s) => setMini(s.mini));
+    ld.dockState().then((s) => {
+      setMini(s.mini);
+      setVertical(!!s.vertical);
+    });
+    const offLayout = ld.onDockLayout((v: boolean) => setVertical(!!v));
     return () => {
       offBin();
       offBlob();
+      offLayout();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -102,7 +120,7 @@ export default function DockApp() {
   // ---- collapse to a small floating icon, and grow back out of it ---------------------
   const collapse = () => {
     if (closing) return;
-    setTOrigin('50% 60%');
+    setTOrigin(vertical ? '60% 50%' : '50% 60%');
     setClosing(true);
     setMenu(false);
     play('close');
@@ -228,12 +246,57 @@ export default function DockApp() {
 
   const partnerName = id?.partnerName ?? 'Partner';
   const presence = !id?.partnerId ? 'solo' : connected ? 'on' : 'off';
+  const fresh = (p?: Person) => (p?.flag && Date.now() - (p.flagAt ?? 0) < 12 * 3_600_000 ? p.flag : null);
+  const myFlag = fresh(meRec?.data);
+  const partnerFlag = fresh(partner?.data);
+  const flash = (text: string) => {
+    setNote(text);
+    window.setTimeout(() => setNote((n) => (n === text ? null : n)), 2800);
+  };
+  const setFlag = (f: FlagId | null) => {
+    setMenuRaw(null);
+    if (!me) return;
+    ld.patch('people', me, { flag: f, flagAt: Date.now() });
+    play(f ? 'toggleOn' : 'toggleOff');
+    if (f && presence !== 'solo') flash(`${partnerName} will see the cat ${f === 'gaming' ? 'in headphones' : f === 'studying' ? 'in reading glasses' : f === 'eating' ? 'with a snack' : f === 'hugs' ? 'holding a sign' : 'napping by a sign'}`);
+  };
+
+  // ---- focus together ---------------------------------------------------------------
+  const focus = focusRec?.data;
+  const focusEnd = focus ? focus.startAt + focus.mins * 60_000 : 0;
+  const focusOn = !!focus && focus.state === 'running' && now < focusEnd;
+  const focusLeft = Math.max(0, focusEnd - now);
+  const mmss = `${Math.floor(focusLeft / 60_000)}:${String(Math.floor((focusLeft % 60_000) / 1000)).padStart(2, '0')}`;
+  const startFocus = (mins: number) => {
+    setMenuRaw(null);
+    ld.put('couple', 'focus', { startAt: Date.now(), mins, by: me ?? '', state: 'running' } satisfies FocusRec);
+    play('success');
+    flash(presence === 'solo' ? `${mins} minutes of focus. ${petRec?.data.name ?? 'The cat'} will sit with you.` : `Focusing for ${mins} minutes with ${partnerName}`);
+  };
+  const stopFocus = () => {
+    setMenuRaw(null);
+    ld.patch('couple', 'focus', { state: 'stopped', endedBy: me ?? '', endedAt: Date.now() });
+  };
+
+  // ---- send what you copied: the cat carries it over ------------------------------------
+  const sendClipboard = async () => {
+    setMenuRaw(null);
+    const text = String((await ld.paste()) ?? '').trim();
+    if (!text) return flash('Copy a link or some text first');
+    if (!id?.partnerId || !me) return;
+    const url = /^https?:\/\/\S+$/i.test(text) ? text : undefined;
+    const gift: Gift = { kind: 'link', ...(url ? { url } : { text: text.slice(0, 600) }), from: me, to: id.partnerId, at: Date.now() };
+    ld.put('gifts', `l${Date.now().toString(36)}`, gift);
+    bus({ t: 'cat-deliver' });
+    play('whoosh');
+    flash(connected ? `Sent to ${partnerName}` : `It goes to ${partnerName} when they are online`);
+  };
 
   if (mini === null) return <div className="dock-root" />;
 
   if (mini)
     return (
-      <div className="dock-root mini">
+      <div className={`dock-root mini ${vertical ? 'vertical' : ''}`}>
         <MiniDock
           unread={unread}
           presence={presence}
@@ -246,16 +309,16 @@ export default function DockApp() {
     );
 
   return (
-    <div className="dock-root">
+    <div className={`dock-root ${vertical ? 'vertical' : ''}`}>
       <motion.div
         ref={barRef}
         className="dock-bar"
         data-hit
         style={{ transformOrigin: tOrigin }}
-        onMouseMove={(e) => mouseX.set(e.clientX)}
+        onMouseMove={(e) => mouseX.set(vertical ? e.clientY : e.clientX)}
         onMouseLeave={() => mouseX.set(Infinity)}
-        initial={origin ? { scale: 0.12, opacity: 0 } : { y: 90, opacity: 0 }}
-        animate={closing ? { scale: 0.12, opacity: 0, y: 0 } : visible || origin ? { y: 0, scale: 1, opacity: 1 } : {}}
+        initial={origin ? { scale: 0.12, opacity: 0 } : vertical ? { x: 90, opacity: 0 } : { y: 90, opacity: 0 }}
+        animate={closing ? { scale: 0.12, opacity: 0, y: 0 } : visible || origin ? { x: 0, y: 0, scale: 1, opacity: 1 } : {}}
         transition={closing ? { duration: 0.22, ease: [0.5, 0, 0.75, 0] } : { type: 'spring', stiffness: 300, damping: 24 }}
       >
         <Grip />
@@ -268,7 +331,9 @@ export default function DockApp() {
         >
           <span className={`dot ${presence === 'on' ? 'on' : presence === 'off' ? '' : 'wait'}`} />
           <span className="dock-partner-name">{presence === 'solo' ? 'Pair up' : partnerName}</span>
-          {partner?.data.status && presence !== 'solo' && <span className="dock-partner-status">{statusLabel(partner.data.status)}</span>}
+          {presence !== 'solo' && (partnerFlag || partner?.data.status) && (
+            <span className={`dock-partner-status ${partnerFlag ? 'flag' : ''}`}>{partnerFlag ? flagLabel(partnerFlag) : statusLabel(partner!.data.status)}</span>
+          )}
         </motion.button>
         <AnimatePresence initial={false}>
           {connected && catHome?.data.home && catHome.data.home === id?.partnerId && (
@@ -307,6 +372,7 @@ export default function DockApp() {
           <DockIcon
             key={n.id}
             mouseX={mouseX}
+            vertical={vertical}
             icon={n.icon}
             label={n.label}
             badge={n.id === 'letters' ? unread : n.id === 'daily' && dailyDue ? 1 : 0}
@@ -328,7 +394,7 @@ export default function DockApp() {
             onPointerCancel={heartUp}
             onContextMenu={(e) => {
               e.preventDefault();
-              setMenu((v) => !v);
+              setMenu((v) => !v, 'heart');
             }}
             whileHover={{ scale: 1.12, y: -4 }}
             animate={pulse ? { scale: [1, 1.3, 0.95, 1] } : {}}
@@ -342,7 +408,7 @@ export default function DockApp() {
             <img className="px" src={iconPath('heart')} />
           </motion.button>
           <AnimatePresence>
-            {menu && (
+            {menu === 'heart' && (
               <motion.div
                 className="dock-menu"
                 data-hit
@@ -370,12 +436,97 @@ export default function DockApp() {
                     {label}
                   </motion.button>
                 ))}
+                <motion.button onClick={sendClipboard} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.16 }} title="Copy a link or some text, then click: the cat carries it over">
+                  <img className="px" src={iconPath('letter')} />
+                  Send what you copied
+                </motion.button>
               </motion.div>
             )}
           </AnimatePresence>
         </div>
 
         )}
+
+        {/* status flag */}
+        {presence !== 'solo' && (
+          <div className="dock-heart-wrap">
+            <motion.button
+              className={`dock-flag ${myFlag ? 'on' : ''}`}
+              onClick={() => setMenu((v) => !v, 'flag')}
+              whileHover={{ scale: 1.1, y: -3 }}
+              whileTap={{ scale: 0.9 }}
+              title={myFlag ? `Your status: ${flagLabel(myFlag)}` : `Set a status ${partnerName} sees on the cat`}
+            >
+              <FlagIcon />
+              {myFlag && <span className="dock-flag-label">{flagLabel(myFlag)}</span>}
+            </motion.button>
+            <AnimatePresence>
+              {menu === 'flag' && (
+                <motion.div className="dock-menu" data-hit initial={{ opacity: 0, y: 10, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, scale: 0.92 }} transition={{ type: 'spring', stiffness: 500, damping: 30 }}>
+                  <div className="dock-menu-head">What {partnerName} sees on the cat</div>
+                  {FLAGS.map((f, i) => (
+                    <motion.button key={f.id} className={myFlag === f.id ? 'sel' : ''} onClick={() => setFlag(myFlag === f.id ? null : f.id)} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.03 }} title={f.desc}>
+                      <span className={`dock-flag-dot ${f.id}`} />
+                      {f.label}
+                    </motion.button>
+                  ))}
+                  {myFlag && (
+                    <button onClick={() => setFlag(null)}>
+                      <span className="dock-flag-dot none" />
+                      Clear status
+                    </button>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+
+        {/* focus together */}
+        <div className="dock-heart-wrap">
+          <motion.button
+            className={`dock-focus ${focusOn ? 'on' : ''}`}
+            onClick={() => setMenu((v) => !v, 'focus')}
+            whileHover={{ scale: 1.08, y: -3 }}
+            whileTap={{ scale: 0.92 }}
+            title={focusOn ? 'Focus session running' : presence === 'solo' ? 'Focus timer' : `Focus timer with ${partnerName}`}
+          >
+            <HourglassIcon />
+            {focusOn && (
+              <span className="dock-focus-time">
+                {vertical ? `${Math.ceil(focusLeft / 60_000)}m` : mmss}
+                <i style={{ width: `${(1 - focusLeft / (focus!.mins * 60_000)) * 100}%` }} />
+              </span>
+            )}
+          </motion.button>
+          <AnimatePresence>
+            {menu === 'focus' && (
+              <motion.div className="dock-menu" data-hit initial={{ opacity: 0, y: 10, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, scale: 0.92 }} transition={{ type: 'spring', stiffness: 500, damping: 30 }}>
+                {focusOn ? (
+                  <>
+                    <div className="dock-menu-head">
+                      {mmss} left{presence !== 'solo' ? `, with ${partnerName}` : ''}. Stopping early means no bonus.
+                    </div>
+                    <button onClick={stopFocus}>
+                      <span className="dock-flag-dot afk" />
+                      Stop early
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="dock-menu-head">{presence === 'solo' ? 'Focus with the cat' : `Focus together with ${partnerName}`}. Finish it for a bonus.</div>
+                    {[25, 50].map((m) => (
+                      <button key={m} onClick={() => startFocus(m)}>
+                        <span className="dock-flag-dot studying" />
+                        {m} minutes
+                      </button>
+                    ))}
+                  </>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
         {/* walkie */}
         {presence !== 'solo' && (
@@ -417,7 +568,7 @@ export default function DockApp() {
         </motion.button>
 
         <div className="dock-sep" />
-        <DockIcon mouseX={mouseX} icon="settings" label="Settings" onClick={() => bus({ t: 'open', page: 'settings' })} />
+        <DockIcon mouseX={mouseX} vertical={vertical} icon="settings" label="Settings" onClick={() => bus({ t: 'open', page: 'settings' })} />
         <motion.button className="dock-collapse" onClick={collapse} whileHover={{ scale: 1.12 }} whileTap={{ scale: 0.88 }} title="Shrink the dock to a small icon">
           <svg viewBox="0 0 12 12">
             <path d="M3 4.5l3 3 3-3" />
@@ -425,6 +576,13 @@ export default function DockApp() {
         </motion.button>
       </motion.div>
 
+      <AnimatePresence>
+        {note && !(walkieTx || walkieRx || partnerTalking) && (
+          <motion.div key="note" className="dock-talk" initial={{ opacity: 0, y: 10, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 6 }} transition={{ type: 'spring', stiffness: 400, damping: 26 }}>
+            {note}
+          </motion.div>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {(walkieTx || walkieRx || partnerTalking) && (
           <motion.div
@@ -439,6 +597,25 @@ export default function DockApp() {
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+function FlagIcon() {
+  return (
+    <svg className="dock-svg" viewBox="0 0 12 12" shapeRendering="crispEdges">
+      <path fill="#2a1438" d="M2 1h1v10H2zM3 1h6v1H3zM9 2h1v1H9zM8 3h1v1H8zM9 4h1v1H9zM3 5h7v1H3z" />
+      <path fill="#f27c9a" d="M3 2h6v1H3zM3 3h5v1H3zM3 4h6v1H3z" />
+    </svg>
+  );
+}
+
+function HourglassIcon() {
+  return (
+    <svg className="dock-svg" viewBox="0 0 12 12" shapeRendering="crispEdges">
+      <path fill="#2a1438" d="M2 0h8v1H2zM2 11h8v1H2zM3 1h1v2H3zM8 1h1v2H8zM4 3h1v1H4zM7 3h1v1H7zM5 4h2v1H5zM5 7h2v1H5zM4 8h1v1H4zM7 8h1v1H7zM3 9h1v2H3zM8 9h1v2H8z" />
+      <path fill="#ffd97d" d="M4 1h4v2H4zM5 3h2v1H5zM5 9h2v1H5zM4 10h4v1H4z" />
+      <path fill="#fff6c9" d="M6 5h1v2H6z" />
+    </svg>
   );
 }
 
@@ -532,6 +709,7 @@ function MiniDock(props: { unread: number; presence: string; talking: boolean; p
 
 function DockIcon(props: {
   mouseX: MotionValue<number>;
+  vertical?: boolean;
   icon: string;
   label: string;
   badge?: number;
@@ -544,16 +722,17 @@ function DockIcon(props: {
   const dist = useTransform(props.mouseX, (x) => {
     const r = ref.current?.getBoundingClientRect();
     if (!r || !isFinite(x)) return 999;
-    return x - (r.left + r.width / 2);
+    return props.vertical ? x - (r.top + r.height / 2) : x - (r.left + r.width / 2);
   });
   const scaleRaw = useTransform(dist, [-110, 0, 110], [1, 1.38, 1]);
   const scale = useSpring(scaleRaw, { stiffness: 380, damping: 22, mass: 0.6 });
-  const y = useTransform(scale, [1, 1.38], [0, -10]);
+  const y = useTransform(scale, [1, 1.38], [0, props.vertical ? 0 : -10]);
+  const x = useTransform(scale, [1, 1.38], [0, props.vertical ? -10 : 0]);
   return (
     <motion.button
       ref={ref}
       className={`dock-icon ${props.active ? 'active' : ''}`}
-      style={{ scale, y }}
+      style={{ scale, y, x }}
       onClick={props.onClick}
       onHoverStart={() => setHover(true)}
       onHoverEnd={() => setHover(false)}

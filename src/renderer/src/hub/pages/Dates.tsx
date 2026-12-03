@@ -27,7 +27,7 @@ export default function Dates(_: { arg?: any; go: (p: HubPage, a?: any) => void 
 
   return (
     <motion.div variants={stagger} initial="hidden" animate="show">
-      <PageHeader icon="dates" title="Dates" sub="Countdowns to the next time you see each other, and every day you've had together.">
+      <PageHeader icon="dates" title="Dates" sub="Countdowns to the next time you see each other. When one reaches zero, confetti goes off on both desktops.">
         <button className="btn primary" onClick={() => setAdding(true)}>
           Plan a date
         </button>

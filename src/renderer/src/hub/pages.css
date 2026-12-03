@@ -1624,3 +1624,36 @@ kbd.recording {
 .cell.last .token {
   filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.9));
 }
+.city-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 10px;
+}
+.shelf-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 6px 10px;
+  border-radius: 14px;
+  border: 2px solid var(--ink-12);
+  background: var(--panel-2);
+  text-align: center;
+}
+.shelf-item img {
+  height: 40px;
+  margin-bottom: 4px;
+}
+.shelf-item b {
+  font-size: 12px;
+}
+.shelf-item span {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 700;
+}

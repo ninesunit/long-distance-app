@@ -30,7 +30,11 @@ let hub: BrowserWindow | null = null;
 let pendingPage: { page: HubPage; arg?: any } | null = null;
 
 export const DOCK_W = 860;
-export const DOCK_H = 150;
+export const DOCK_H = 150; // the bar's frame as positions were saved before 1.5
+const DOCK_TALL = 360; // the real window: taller, so menus above the bar fit
+const VDOCK_W = 380;
+const VDOCK_H = 900;
+let dockVertical = false;
 export const MINI = 84;
 let dockMini = false;
 let hideTimer: NodeJS.Timeout | null = null;
@@ -146,15 +150,52 @@ function onScreen(b: { x: number; y: number; width: number; height: number }) {
   return { ...b, x: Math.round(x), y: Math.round(y) };
 }
 
-export function createDock(pos: { x: number | null; y: number | null; mini?: boolean; mx?: number | null; my?: number | null }): BrowserWindow {
+type DockPos = { x: number | null; y: number | null; edge?: 'bottom' | 'right'; mini?: boolean; mx?: number | null; my?: number | null; vx?: number | null; vy?: number | null };
+
+/** The full dock window for the current layout, from the saved position. */
+function fullBounds(pos: DockPos) {
+  const wa = screen.getPrimaryDisplay().workArea;
+  if (dockVertical)
+    return onScreen({
+      x: pos.vx ?? wa.x + wa.width - VDOCK_W - 6,
+      y: pos.vy ?? Math.round(wa.y + wa.height / 2 - VDOCK_H / 2),
+      width: VDOCK_W,
+      height: Math.min(VDOCK_H, wa.height),
+    });
+  // saved y is the top of the old 150 px frame; keep the bar's bottom edge there
+  const y = pos.y ?? Math.round(wa.y + wa.height - DOCK_H - 6);
+  return onScreen({ x: pos.x ?? Math.round(wa.x + wa.width / 2 - DOCK_W / 2), y: y + DOCK_H - DOCK_TALL, width: DOCK_W, height: DOCK_TALL });
+}
+
+/** Where the centre of the bar sits inside the full window. */
+function barCentre(w: number, h: number) {
+  return dockVertical ? { x: w - 40, y: h / 2 } : { x: w / 2, y: h - 40 };
+}
+
+/** Position to save for the full dock (in the same terms fullBounds reads). */
+export function dockSavePos(b: { x: number; y: number }): Partial<DockPos> {
+  return dockVertical ? { vx: b.x, vy: b.y } : { x: b.x, y: b.y - DOCK_H + DOCK_TALL };
+}
+
+export function isDockVertical() {
+  return dockVertical;
+}
+
+/** Switch between the horizontal bar and the vertical one. */
+export function setDockVertical(on: boolean, pos: DockPos) {
+  if (on === dockVertical) return;
+  dockVertical = on;
+  if (dock && !dock.isDestroyed()) {
+    if (!dockMini) dock.setBounds(fullBounds(pos));
+    dock.webContents.send('dock:layout', on);
+  }
+}
+
+export function createDock(pos: DockPos): BrowserWindow {
   const wa = screen.getPrimaryDisplay().workArea;
   dockMini = !!pos.mini;
-  const full = onScreen({
-    x: pos.x ?? Math.round(wa.x + wa.width / 2 - DOCK_W / 2),
-    y: pos.y ?? Math.round(wa.y + wa.height - DOCK_H - 6),
-    width: DOCK_W,
-    height: DOCK_H,
-  });
+  dockVertical = pos.edge === 'right';
+  const full = fullBounds(pos);
   const mini = onScreen({ x: pos.mx ?? wa.x + wa.width - MINI - 24, y: pos.my ?? wa.y + wa.height - MINI - 24, width: MINI, height: MINI });
   const b = dockMini ? mini : full;
   const win = new BrowserWindow({
@@ -201,15 +242,18 @@ export function setDockMini(on: boolean): { mini: boolean; ix: number; iy: numbe
   const d = dock;
   if (!d || d.isDestroyed()) return { mini: on, ix: 0, iy: 0 };
   const b = d.getBounds();
-  const cx = b.x + b.width / 2;
-  const cy = on ? b.y + b.height - 40 : b.y + b.height / 2;
+  const W = dockVertical ? VDOCK_W : DOCK_W;
+  const H = dockVertical ? Math.min(VDOCK_H, screen.getDisplayMatching(b).workArea.height) : DOCK_TALL;
+  const bc = barCentre(W, H);
+  const cx = on ? b.x + bc.x : b.x + b.width / 2;
+  const cy = on ? b.y + bc.y : b.y + b.height / 2;
   dockMini = on;
   if (on) {
     const nb = onScreen({ x: Math.round(cx - MINI / 2), y: Math.round(cy - MINI / 2), width: MINI, height: MINI });
     d.setBounds(nb);
     return { mini: true, ix: MINI / 2, iy: MINI / 2 };
   }
-  const nb = onScreen({ x: Math.round(cx - DOCK_W / 2), y: Math.round(cy - (DOCK_H - 40)), width: DOCK_W, height: DOCK_H });
+  const nb = onScreen({ x: Math.round(cx - bc.x), y: Math.round(cy - bc.y), width: W, height: H });
   d.setBounds(nb);
   return { mini: false, ix: cx - nb.x, iy: cy - nb.y };
 }

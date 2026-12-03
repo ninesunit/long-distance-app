@@ -342,6 +342,8 @@
 .dock-talk {
   position: absolute;
   bottom: 84px;
+  max-width: 420px;
+  text-align: center;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--ink);
@@ -468,4 +470,188 @@
   max-width: 90px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---- status flag and focus timer ---- */
+.dock-flag,
+.dock-focus {
+  position: relative;
+  height: 46px;
+  min-width: 46px;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.dock-flag:hover,
+.dock-focus:hover {
+  background: var(--ink-06);
+}
+.dock-flag.on {
+  background: var(--rose-2);
+  border: 2px solid var(--ink);
+  box-shadow: 0 2px 0 var(--ink);
+}
+.dock-focus.on {
+  background: var(--butter-2);
+  border: 2px solid var(--ink);
+  box-shadow: 0 2px 0 var(--ink);
+}
+.dock-svg {
+  width: 26px;
+  height: 26px;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 2px 0 rgba(42, 20, 56, 0.18));
+}
+.dock-flag-label {
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.dock-focus-time {
+  position: relative;
+  font-family: var(--font-display);
+  font-size: 14px;
+  padding-bottom: 3px;
+  min-width: 38px;
+}
+.dock-focus-time i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ink);
+}
+.dock-menu-head {
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  max-width: 200px;
+  white-space: normal;
+}
+.dock-menu button.sel {
+  background: var(--lav-2);
+}
+.dock-flag-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  border: 2px solid var(--ink);
+  flex: none;
+}
+.dock-flag-dot.studying { background: #9fd2f5; }
+.dock-flag-dot.gaming { background: #b9a4f0; }
+.dock-flag-dot.eating { background: #ffb98f; }
+.dock-flag-dot.hugs { background: #f27c9a; }
+.dock-flag-dot.afk { background: #cfc6e2; }
+.dock-flag-dot.none { background: transparent; }
+.dock-partner-status.flag {
+  color: var(--rose-d);
+}
+
+/* ---- vertical dock: a bar on the right side of the screen ---- */
+.dock-root.vertical {
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 8px 0 0;
+}
+.vertical .dock-bar {
+  flex-direction: column;
+  height: auto;
+  width: 64px;
+  padding: 6px 0 10px;
+}
+.vertical .dock-grip {
+  width: 40px;
+  height: 14px;
+  grid-auto-flow: column;
+}
+.vertical .dock-sep {
+  width: 30px;
+  height: 2px;
+  margin: 4px 0;
+}
+.vertical .dock-partner {
+  flex-direction: column;
+  gap: 2px;
+  height: auto;
+  width: 52px;
+  padding: 6px 4px;
+}
+.vertical .dock-partner-name {
+  max-width: 44px;
+  font-size: 12px;
+}
+.vertical .dock-partner-status {
+  max-width: 46px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 9px;
+}
+.vertical .dock-call-text,
+.vertical .dock-flag-label {
+  display: none;
+}
+.vertical .dock-flag,
+.vertical .dock-focus {
+  padding: 0;
+  width: 46px;
+}
+.vertical .dock-focus.on {
+  flex-direction: column;
+  height: auto;
+  padding: 4px 0;
+  gap: 0;
+}
+.vertical .dock-focus-time {
+  min-width: 0;
+  font-size: 12px;
+}
+.vertical .dock-icon,
+.vertical .dock-heart,
+.vertical .dock-walkie,
+.vertical .dock-laser {
+  transform-origin: 100% 50%;
+}
+.vertical .dock-tip {
+  bottom: auto;
+  left: auto;
+  top: 50%;
+  right: calc(100% + 14px);
+  translate: 0 -50%;
+}
+.vertical .dock-tip::after {
+  top: 50%;
+  left: 100%;
+  translate: 0 -50%;
+  border-top-color: transparent;
+  border-left-color: var(--ink);
+}
+.vertical .dock-menu {
+  bottom: auto;
+  left: auto;
+  top: 50%;
+  right: calc(100% + 14px);
+  translate: 0 -50%;
+}
+.vertical .dock-collapse svg {
+  rotate: -90deg;
+}
+.vertical .dock-talk {
+  bottom: auto;
+  top: 50%;
+  right: 86px;
+  translate: 0 -50%;
+  max-width: 260px;
+}
+.vertical .dock-icon.active::after {
+  bottom: auto;
+  right: -3px;
 }

@@ -191,11 +191,52 @@ async function launch(profile) {
 
     // ---- a bath and a new coat, given from the computer without the cat ----
     const otherHub = leader === ovA ? hubB : hubA;
+    // let the partner's laser run out first, or the cat goes straight back to chasing it
+    await until(async () => !(await leader.evaluate(() => window.__ldEngine.remoteLaser && performance.now() - window.__ldEngine.remoteLaser.t < 900)), 6000, 'laser over');
+    await wait(400);
     await leader.evaluate(() => { window.__ldEngine.cond.dirt = 80; });
     await otherHub.evaluate(() => window.ld.patch('pet', 'main', { bathAt: Date.now(), breed: 'tuxedo' }));
     await until(async () => (await leader.evaluate(() => window.__ldEngine.sim.mode)) === 'bath', 8000, 'bath');
     const after = await leader.evaluate(() => ({ dirt: window.__ldEngine.cond.dirt, breed: window.__ldEngine.pet.breed }));
     ok('a bath from the partner\'s computer washes the cat', after.dirt < 5 && after.breed === 'tuxedo', `dirt ${after.dirt}, coat ${after.breed}`);
+
+    // ---- couple features ----
+    const idB2 = await hubB.evaluate(() => window.ld.identity());
+    await hubB.evaluate((me) => window.ld.patch('people', me, { flag: 'gaming', flagAt: Date.now() }), idB2.deviceId);
+    await until(async () => (await ovA.evaluate(() => window.__ldEngine.partnerFlag)) === 'gaming', 8000, 'flag');
+    ok('a status flag set on B dresses the cat on A', true);
+
+    await ovA.waitForSelector('.ov-clock', { timeout: 8000 });
+    ok('the clock and distance sign shows on the desktop', (await ovA.textContent('.ov-clock')).includes(idA.partnerName));
+    await ovA.locator('.ov-clock').screenshot({ path: path.join(shots, 'a_clock.png') });
+    await (await A.win('dock.html')).waitForSelector('.dock-partner-status.flag:has-text("Gaming")', { timeout: 5000 });
+    ok("the partner's status shows on the dock", true);
+
+    // the cat finds a trinket, it gets sent over and opened on the other screen
+    [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
+    await leader.evaluate(() => window.__ldEngine.findGift());
+    await leader.waitForSelector('.ov-found-item', { timeout: 8000 });
+    await leader.click('.ov-found-item', { force: true });
+    await leader.click('.ov-found-btns .send');
+    await follower.waitForSelector('.ov-parcel-box', { timeout: 15000 });
+    await wait(1500);
+    await follower.click('.ov-parcel-box');
+    await follower.waitForSelector('.ov-parcel-card', { timeout: 4000 });
+    await follower.click('.ov-parcel-card .send');
+    const opened = await follower.evaluate(async () => (await window.ld.list('gifts')).some((g) => g.data.kind === 'trinket' && g.data.openedAt && g.data.from !== g.data.to));
+    ok('a trinket the cat found travels to the partner as a parcel', opened);
+
+    // a focus session that runs out on its own
+    await hubA.evaluate(() => window.ld.put('couple', 'focus', { startAt: Date.now() - 25 * 60_000 + 2500, mins: 25, by: 'e2e', state: 'running' }));
+    await until(async () => await ovB.evaluate(() => window.__ldEngine.focus), 6000, 'focus on');
+    await ovB.waitForSelector('.ov-toast:has-text("minutes of focus")', { timeout: 10000 });
+    ok('a shared focus session runs on both and finishes together', (await hubB.evaluate(() => window.ld.get('couple', 'focus'))).data.state === 'done');
+
+    // a countdown reaching zero
+    await hubB.evaluate(() => window.ld.put('dates', 'e2e-date', { title: 'Visit', at: Date.now() - 1000, by: 'e2e', createdAt: Date.now() - 86400000 }));
+    await ovA.waitForSelector('.ov-party', { timeout: 30000 });
+    await ovB.waitForSelector('.ov-party', { timeout: 30000 });
+    ok('a countdown that reaches zero sets off confetti on both desktops', true);
 
     // ---- music state is shared ----
     await hubA.evaluate(() => window.ld.put('couple', 'player', { songId: null, playing: false, pos: 12, at: Date.now(), by: 'x' }));
@@ -220,7 +261,10 @@ async function launch(profile) {
     ok('a game move made on one computer is saved on the other', g.board[0] === 2 && g.turn === 1);
 
     // ---- the cat climbs onto a window and falls when it goes away ----
-    const ovL = leader;
+    // (the cat may have carried a parcel over: use whichever screen it is on now)
+    await until(async () => ((await vis(ovA)) || (await vis(ovB))) && !(await ovA.evaluate(() => window.__ldEngine.sim.mode === 'leave')) && !(await ovB.evaluate(() => window.__ldEngine.sim.mode === 'leave')), 10000, 'cat settled');
+    await wait(2500);
+    const ovL = (await vis(ovA)) ? ovA : ovB;
     // let the partner's laser from the earlier check run out and the cat settle
     await until(async () => (await ovL.evaluate(() => !window.__ldEngine.laserTarget() && !['chase', 'jump', 'land'].includes(window.__ldEngine.sim.mode))), 8000, 'laser over');
     const stopInject = await ovL.evaluateHandle(() => {
@@ -263,6 +307,15 @@ async function launch(profile) {
     await dockA.waitForSelector('.dock-bar', { timeout: 5000 });
     await until(async () => (await dockA.evaluate(() => window.innerWidth)) > 600, 4000, 'full window');
     ok('dock opens again from the icon', true);
+
+    // ---- vertical dock ----
+    await hubA.evaluate(() => window.ld.setPrefs({ dock: { edge: 'right' } }));
+    await dockA.waitForSelector('.dock-root.vertical', { timeout: 5000 });
+    await until(async () => (await dockA.evaluate(() => window.innerHeight)) > 500, 4000, 'tall dock');
+    const vdims = await dockA.evaluate(() => [innerWidth, innerHeight]);
+    await hubA.evaluate(() => window.ld.setPrefs({ dock: { edge: 'bottom' } }));
+    await until(async () => (await dockA.evaluate(() => window.innerWidth)) > 600, 4000, 'wide dock');
+    ok('the dock switches to a vertical bar and back', true, `${vdims[0]}x${vdims[1]}`);
 
     // ---- reconnect after the partner quits and comes back ----
     await B.app.close();

@@ -55,7 +55,11 @@ export type Mode =
   | 'wallclimb' // climbing up the side of the screen
   | 'wallhang'
   | 'wallslide'
-  | 'bath'; // being bathed (not thrilled about it)
+  | 'bath' // being bathed (not thrilled about it)
+  | 'shiver' // cold or rainy where you are
+  | 'flop' // flat as a pancake on a hot afternoon
+  | 'focus' // keeping you company during a focus session
+  | 'present'; // proudly showing off something it found
 
 export interface ToyView {
   id: string;
@@ -106,6 +110,12 @@ export interface SimEnv {
   hour?: () => number;
   /** 0 = normal build, 1 = very chonky (walks slower, waddles). */
   chonk?: () => number;
+  /** A shared focus session is running. */
+  focus?: () => boolean;
+  /** The weather where this screen is. */
+  weather?: () => 'cold' | 'rain' | 'hot' | null;
+  /** The other person's status flag (the one this cat is keeping company for). */
+  flag?: () => string | null;
 }
 
 export interface Drives {
@@ -490,15 +500,55 @@ export class PetSim {
   }
 
   /** Someone gave it a bath: bubbles, a grumpy face, then a big shake. */
-  bath() {
-    if (this.gone || ['held', 'fall', 'jump', 'leave'].includes(this.mode)) return;
+  bath(): boolean {
+    if (this.gone || ['held', 'fall', 'jump', 'leave', 'land'].includes(this.mode)) return false;
     this.plan = null;
-    if (this.perch) this.dropFromHere();
-    else {
-      this.set('bath', 3.2);
-      this.say('grumpy', 3);
-      this.env.sound('splash');
+    if (this.perch) {
+      this.dropFromHere();
+      return false;
     }
+    this.set('bath', 3.2);
+    this.say('grumpy', 3);
+    this.env.sound('splash');
+    return true;
+  }
+
+  /** Until when it looks a bit sad (ears down) after a nudge. */
+  sadUntil = 0;
+
+  private busyForNudge() {
+    return this.gone || this.perch || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'edgepeek', 'bath'].includes(this.mode);
+  }
+
+  /**
+   * Small rule-based nudges: 'arrive' runs over and meows when the partner comes
+   * online, 'letter' sits by the dock looking sad when nobody has written today,
+   * 'break' flops down in the middle of the screen after hours of work.
+   */
+  nudge(kind: 'arrive' | 'letter' | 'break', x: number) {
+    if (this.busyForNudge()) {
+      this.say('!', 1.2);
+      return;
+    }
+    this.lastAttention = Date.now();
+    if (kind === 'arrive') {
+      this.say('!', 1.2);
+      this.env.sound('meow-happy');
+      this.walkTo(x, { mode: 'beg', dur: 3 }, true);
+    } else if (kind === 'letter') {
+      this.sadUntil = performance.now() + 40_000;
+      this.say('letter', 5);
+      this.walkTo(x, { mode: 'sit', dur: 14 });
+    } else {
+      this.say('!', 1);
+      this.walkTo(this.env.width() / 2, { mode: 'flop', dur: 12 });
+    }
+  }
+
+  /** Found something: trot over and show it off. */
+  present(x: number) {
+    if (this.busyForNudge()) return;
+    this.walkTo(x, { mode: 'present', dur: 3.4 });
   }
 
   /** Called back and forth too often: sit down, dizzy and grumpy. */
@@ -617,6 +667,13 @@ export class PetSim {
       return;
     }
 
+    // A shared focus session: sit still by the lamp and keep them company.
+    if (this.env.focus?.() && idle <= 300) {
+      if (onLedge) return this.goDown();
+      this.set('focus', rnd(20, 40));
+      return;
+    }
+
     // Nobody at the computer: find a cosy spot and sleep until they are back.
     if (idle > 300) {
       this.wasAway = true;
@@ -673,7 +730,19 @@ export class PetSim {
       );
       if (ledges.length) options.push([7, () => this.goClimb(pick(ledges))]);
     } else {
-      const sleepy = (n.energy < 60 ? 9 : 2) * (afternoon && n.energy < 80 ? 2.2 : 1);
+      const flag = this.env.flag?.() ?? null;
+      const wx = this.env.weather?.() ?? null;
+      // the other person is away: the cat naps more while it waits
+      const sleepy = (n.energy < 60 ? 9 : 2) * (afternoon && n.energy < 80 ? 2.2 : 1) * (flag === 'afk' ? 3 : 1);
+      if (wx === 'cold' || wx === 'rain') {
+        options.push([wx === 'cold' ? 9 : 5, () => this.set('shiver', rnd(3, 5))]);
+        const fire = find(['campfire']);
+        if (fire) options.push([18, () => goTo(fire, 'warm', rnd(10, 20), 0.62)]);
+      }
+      if (wx === 'hot' && hour >= 11 && hour < 18) options.push([12, () => this.set('flop', rnd(12, 30))]);
+      // they asked for hugs: come and sit close
+      if (flag === 'hugs' && cur && Math.abs(cur.x - this.x) > 90 * S)
+        options.push([12, () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.7, { mode: 'beg', dur: 3 })]);
       options.push(
         [22 * (0.6 + D.curiosity / 100), () => this.walkTo(this.x + rnd(-1, 1) * W * 0.35, null)],
         [9, () => this.walkTo(rnd(0.1, 0.9) * W, null, n.energy > 60)],
@@ -715,9 +784,10 @@ export class PetSim {
         const front = ledges.find((l) => l.front);
         options.push([(front ? 14 : 9) * (0.5 + D.curiosity / 70), () => this.goClimb(front && Math.random() < 0.6 ? front : pick(ledges))]);
       }
-      if (n.energy > 75 && Math.random() < 0.5) options.push([3 + (D.play > 70 ? 4 : 0), () => this.startZoomies()]);
+      const calmFlag = flag === 'studying';
+      if (n.energy > 75 && Math.random() < 0.5 && !calmFlag) options.push([3 + (D.play > 70 ? 4 : 0), () => this.startZoomies()]);
       // the midnight crazies
-      if (midnight && n.energy > 40) options.push([10, () => this.startZoomies()]);
+      if (midnight && n.energy > 40 && !calmFlag) options.push([10, () => this.startZoomies()]);
       // Every so often, go and see the other person.
       if (this.env.canVisit?.() && Date.now() - this.arrivedAt > 6 * 60_000 && idle < 120) options.push([1.4, () => this.leave(undefined, false)]);
       // Keep you company: wander over to where the mouse is resting.
@@ -1192,6 +1262,48 @@ export class PetSim {
         this.x += Math.sin(this.t * 33) * 0.4;
         this.fx = 'bath';
         if (this.t > this.dur) this.set('wet', 1.4);
+        break;
+      }
+      case 'shiver': {
+        this.pose = 'sit';
+        const k = Math.sin(this.t * 46);
+        this.rot = k * 0.025;
+        this.sx = 1 - 0.025 * Math.abs(k);
+        this.sy = 0.97;
+        this.fx = 'shiver';
+        if (this.t > this.dur) this.decide();
+        break;
+      }
+      case 'flop': {
+        this.pose = 'sleep';
+        this.y = 0;
+        this.sx = 1.18;
+        this.sy = 0.8 + 0.015 * Math.sin(this.t * 1.6);
+        this.fx = 'hot';
+        if (this.t > this.dur) {
+          this.set('stretch', 1.4);
+          this.env.sound('meow-small');
+        }
+        break;
+      }
+      case 'focus': {
+        this.pose = 'sit';
+        this.y = 0;
+        this.fx = 'focus';
+        if (this.t > this.dur) {
+          if (this.env.focus?.() && Math.random() < 0.7) this.set(Math.random() < 0.25 ? 'groom' : 'focus', rnd(3, 30));
+          else this.decide();
+        }
+        break;
+      }
+      case 'present': {
+        if (this.t < dt * 1.5) {
+          this.say('love', 2.6);
+          this.env.sound('meow-happy');
+        }
+        this.pose = this.t < 1.6 ? 'sit_happy' : 'sit';
+        this.y = this.t < 0.35 ? Math.sin((this.t / 0.35) * Math.PI) * 10 * S : 0;
+        if (this.t > this.dur) this.decide();
         break;
       }
       case 'purr': {

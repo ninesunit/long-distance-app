@@ -8,6 +8,7 @@
 
 import type { CatHome, Condition, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
 import { applyLooks } from '../../lib/looks';
+import { randomTrinket } from '../../lib/trinkets';
 import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor } from '../../lib/sprites';
 import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
@@ -51,6 +52,10 @@ export interface EngineCallbacks {
   levelUp: (lvl: number) => void;
   /** The cat left for, or came back from, the partner's screen; or refused a call. */
   catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy', secs?: number) => void;
+  /** The cat found a trinket and dropped it at x. */
+  foundGift?: (item: string, x: number) => void;
+  /** A nudge happened (for a toast). */
+  nudged?: (kind: 'break' | 'letter' | 'arrive') => void;
 }
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -95,6 +100,16 @@ export class OverlayEngine {
   private laserTrail: { x: number; y: number; t: number }[] = [];
   private lastLaserSend = 0;
   musicOn = false;
+  /** The partner's status flag: the cat dresses and behaves to match. */
+  partnerFlag: string | null = null;
+  weather: 'cold' | 'rain' | 'hot' | null = null;
+  /** A shared focus session is running. */
+  focus = false;
+  dockSide: 'bottom' | 'right' = 'bottom';
+  private giftAt = Number(localStorage.getItem('ld-gift-at')) || Date.now() + rnd(30, 75) * 60_000;
+  private lastTrinket = localStorage.getItem('ld-gift-last') ?? undefined;
+  private activeSince = Date.now();
+  private lastBreak = 0;
   myHold = false;
   partnerHold = false;
   private togetherT = 0;
@@ -118,6 +133,7 @@ export class OverlayEngine {
   cond: Condition = { weight: 50, dirt: 10 };
   private condAt = Date.now();
   private bathSeen = -1;
+  private bathPending = false;
   private prevMode = '';
   private glowT = 0;
   private boxToyHidden: string | null = null;
@@ -152,6 +168,9 @@ export class OverlayEngine {
       learn: (kind, arg) => this.learn(kind, arg),
       spawnToy: (kind, x) => this.spawnToyAt(kind, x),
       chonk: () => this.chonk,
+      focus: () => this.focus,
+      weather: () => this.weather,
+      flag: () => this.partnerFlag,
     });
     this.resize();
     this.raf = requestAnimationFrame(this.tick);
@@ -284,7 +303,8 @@ export class OverlayEngine {
     else if (bathAt > this.bathSeen) {
       this.bathSeen = bathAt;
       if (this.hasCat) {
-        if (this.catVisible) this.sim.bath();
+        // mid-jump or up on a window: it gets its bath once it is down
+        this.bathPending = this.catVisible;
         this.cond.dirt = 0;
         this.dirtyNeeds++;
       }
@@ -551,8 +571,82 @@ export class OverlayEngine {
   }
 
   partnerCame() {
-    if (this.hasCat && this.catVisible) this.sim.greet();
+    this.nudge('arrive');
     this.burst('heart', 8);
+  }
+
+  private get dockX() {
+    return this.dockSide === 'right' ? this.W - 110 * this.S : this.W / 2 + rnd(-80, 80);
+  }
+
+  /** Rule-based nudges (see PetSim.nudge). */
+  nudge(kind: 'arrive' | 'letter' | 'break') {
+    if (this.hasCat && this.catVisible) this.sim.nudge(kind, this.dockX);
+    if (kind !== 'arrive') this.cb.nudged?.(kind);
+  }
+
+  /** Every few hours the cat finds something and brings it over. */
+  findGift() {
+    this.giftAt = Date.now() + rnd(2, 4) * 3_600_000;
+    localStorage.setItem('ld-gift-at', String(this.giftAt));
+    const t = randomTrinket(this.lastTrinket);
+    this.lastTrinket = t.id;
+    localStorage.setItem('ld-gift-last', t.id);
+    const c = this.cursor;
+    const m = 90 * this.S;
+    let x = c && Date.now() - c.t < 20_000 ? c.x + rnd(-50, 50) : this.view.x + (Math.random() < 0.5 ? -1 : 1) * rnd(90, 200);
+    x = Math.max(m, Math.min(this.W - m, x));
+    this.sim.present(x + (x > this.view.x ? -1 : 1) * 40 * this.S);
+    setTimeout(() => this.cb.foundGift?.(t.id, x), 1700);
+  }
+
+  /** Carry a parcel over: the cat runs off towards the partner's screen. */
+  deliver(): boolean {
+    if (!this.hasCat || !this.catVisible || !this.connected || !this.partnerId || this.sim.gone || this.sim.mode === 'leave') return false;
+    this.sendCatAway(true);
+    return true;
+  }
+
+  /** A countdown reached zero: confetti everywhere and a very happy cat. */
+  celebrate() {
+    for (let i = 0; i < 9; i++) this.fx.emit('confetti', (this.W * (i + 0.5)) / 9, this.H * 0.45, 22, { spread: 4 });
+    if (this.hasCat && this.catVisible) {
+      this.sim.react('hug');
+      this.burst('heart', 10);
+    }
+    play('levelUp');
+  }
+
+  /** Both stayed for the whole focus session. */
+  focusReward() {
+    if (this.hasCat) this.feed({ happiness: 25 }, 40);
+    this.burst('heart', 12);
+    this.fx.emit('confetti', this.view.x, this.groundY - 60, 50, { spread: 3 });
+  }
+
+  /** What it wears right now: status flags and focus sessions win over the outfit. */
+  private worn(): string | null {
+    if (this.focus || this.partnerFlag === 'studying') return 'glasses';
+    if (this.partnerFlag === 'gaming') return 'headphones';
+    return this.pet.accessory;
+  }
+
+  private get idleSecs() {
+    return this.desk.idle + ((Date.now() - this.desk.t) / 1000) * (this.desk.idle > 1 ? 1 : 0);
+  }
+
+  /** Slow timers: presents, and a break after hours at the computer. */
+  private tickLife() {
+    const now = Date.now();
+    const idle = this.idleSecs;
+    if (idle > 300) this.activeSince = now;
+    const mode = this.sim.mode;
+    if (this.hasCat && this.catVisible && !this.sim.gone && idle < 60 && now > this.giftAt && !['sleep', 'nap', 'loaf', 'held', 'fall', 'jump', 'leave', 'focus'].includes(mode))
+      this.findGift();
+    if (now - this.activeSince > 2 * 3_600_000 && now - this.lastBreak > 2 * 3_600_000 && !this.focus) {
+      this.lastBreak = now;
+      this.nudge('break');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -744,6 +838,8 @@ export class OverlayEngine {
       }
       if (s.mode === 'warm') this.cond.dirt += dt * 0.08;
       this.tickCondition();
+      this.tickLife();
+      if (this.bathPending && !this.sim.gone && this.sim.bath()) this.bathPending = false;
       this.view.x = s.x * this.W;
       this.view.y = this.sim.abs;
       if (this.sim.gone) {
@@ -825,6 +921,10 @@ export class OverlayEngine {
       case 'dust':
         this.fx.emit('dust', this.view.x, this.groundY - this.view.y - 2, 10, { speed: 1.6 });
         break;
+      case 'shiver':
+        if (this.weather === 'rain' && r < dt * 14)
+          this.fx.emit('drop', this.view.x + rnd(-26, 26) * S, this.groundY - this.view.y - rnd(60, 80) * S, 1, { vy: rnd(40, 90), vx: 0 });
+        break;
       case 'bath':
         if (r < dt * 26) this.fx.emit('sparkle', this.view.x + rnd(-24, 24) * S, this.groundY - this.view.y - rnd(4, 44) * S, 1, { color: pick(['#ffffff', '#cfe9ff', '#a8d8ff']), vy: -rnd(20, 60), max: rnd(0.6, 1.2) });
         break;
@@ -892,7 +992,7 @@ export class OverlayEngine {
       const nc = this.natCtx;
       nc.setTransform(1, 0, 0, 1, 0, 0);
       nc.clearRect(0, 0, this.nat.width, this.nat.height);
-      drawCat(nc, pose, this.pet.accessory, (c, an) => this.microAnimate(c, an, pose, s, t), this.pet.breed);
+      drawCat(nc, pose, this.worn(), (c, an) => this.microAnimate(c, an, pose, s, t), this.pet.breed);
       this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
       this.offCtx.imageSmoothingEnabled = false;
@@ -946,6 +1046,7 @@ export class OverlayEngine {
           ctx.drawImage(front, Math.round(box.x - (front.width * S) / 2), Math.round(this.groundY - front.height * S + S), front.width * S, front.height * S);
         }
       }
+      if (!onWall) this.drawProps(s, a, cx, gy, t);
       // wet tint
       if (s.fx === 'drip') {
         ctx.fillStyle = 'rgba(111, 184, 232, 0.18)';
@@ -1010,16 +1111,16 @@ export class OverlayEngine {
 
     // -- how it is looked after shows: sleepy lids, droopy ears, a dusty coat --
     const n = currentNeeds(this.needs, Date.now(), this.sleeping);
-    const acc0 = accById(this.pet.accessory);
+    const acc0 = accById(this.worn());
     const hatOn0 = !!acc0 && (acc0.slot === 'hat' || acc0.slot === 'ear');
     applyLooks(c, a, {
       tired: plainEyes && n.energy < 22 && s.mode !== 'sleep',
-      droopy: (n.fullness < 25 || n.happiness < 25) && !hatOn0 && !onWall,
+      droopy: (n.fullness < 25 || n.happiness < 25 || now < this.sim.sadUntil) && !hatOn0 && !onWall,
       dirt: this.cond.dirt,
     });
 
     // -- ear twitch (not under a hat or bow) --
-    const acc = accById(this.pet.accessory);
+    const acc = accById(this.worn());
     const hatOn = acc && (acc.slot === 'hat' || acc.slot === 'ear');
     if (now > this.earTwitch.next) {
       if (calm && a.ears.length === 2 && !hatOn) this.earTwitch = { side: Math.random() < 0.5 ? 0 : 1, until: now + 170, next: now + rnd(3500, 9000) };
@@ -1160,7 +1261,7 @@ export class OverlayEngine {
     ctx.fillRect(bx + w / 2 - 3 * S, by + h + 2, 6 * S, 2 * S);
     ctx.fillStyle = '#fffaf0';
     ctx.fillRect(bx + w / 2 - 2 * S, by + h, 4 * S, 2 * S);
-    const icon = mood === 'love' ? 'heart' : mood === 'note' ? 'music' : mood === 'yum' ? 'star' : mood === 'warm' ? 'lamp' : null;
+    const icon = mood === 'love' ? 'heart' : mood === 'note' ? 'music' : mood === 'yum' ? 'star' : mood === 'warm' ? 'lamp' : mood === 'letter' ? 'letter' : null;
     if (icon) {
       const im = img(iconPath(icon));
       if (im) {
@@ -1175,6 +1276,75 @@ export class OverlayEngine {
       ctx.fillText(mood === 'grumpy' ? '#!' : mood, bx + w / 2, by + h / 2 + S);
       ctx.textAlign = 'start';
       ctx.textBaseline = 'alphabetic';
+    }
+  }
+
+  /**
+   * Things beside the cat: a lamp during focus, a little sign or a snack for the
+   * partner's status flag. They stay planted while it sits, and go when it moves.
+   */
+  private drawProps(s: PetSnap, a: Anchor, cx: number, gy: number, t: number) {
+    const settled = ['sit', 'idle', 'loaf', 'sleep', 'nap', 'beg', 'focus', 'groom', 'purr', 'shiver', 'flop', 'happy'].includes(s.mode ?? '');
+    if (!settled) return;
+    const ctx = this.ctx;
+    const S = this.S;
+    const back = s.flip ? 1 : -1; // behind the cat
+    if (s.mode === 'focus' || (this.focus && s.mode === 'groom')) {
+      const im = img(toyPath('lamp'));
+      if (im) {
+        const w = im.width * S * 0.75;
+        const h = im.height * S * 0.75;
+        const lx = cx - back * a.w * S * 0.5;
+        const g = ctx.createRadialGradient(lx, gy - h * 0.7, 2, lx, gy - h * 0.7, 120 * S * 0.6);
+        const flick = 0.85 + 0.15 * Math.sin(t * 7) * Math.sin(t * 3.1);
+        g.addColorStop(0, `rgba(255, 210, 130, ${0.34 * flick})`);
+        g.addColorStop(1, 'rgba(255, 190, 110, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(lx - 120 * S, gy - h - 120 * S, 240 * S, 240 * S);
+        ctx.drawImage(im, Math.round(lx - w / 2), Math.round(gy - h), w, h);
+      }
+      return;
+    }
+    const flag = this.partnerFlag;
+    if (flag === 'eating') {
+      const im = img(toyPath('sushi'));
+      if (im) {
+        const w = im.width * S * 0.6;
+        const h = im.height * S * 0.6;
+        ctx.drawImage(im, Math.round(cx - back * a.w * S * 0.55 - w / 2), Math.round(gy - h), w, h);
+      }
+    } else if (flag === 'hugs' || flag === 'afk') this.drawSign(flag === 'hugs' ? 'hugs?' : 'brb', cx + back * a.w * S * 0.3, back, gy, flag === 'hugs');
+  }
+
+  /** A little wooden sign planted just beside `edge`, on the `dir` side. */
+  private drawSign(text: string, edge: number, dir: number, gy: number, heart: boolean) {
+    const ctx = this.ctx;
+    const k = this.S / 1.4;
+    ctx.font = `${Math.round(12 * k)}px "Pixelify Sans"`;
+    const tw = ctx.measureText(text).width + (heart ? 13 * k : 0);
+    const bw = Math.round(tw + 12 * k);
+    const bh = Math.round(19 * k);
+    const x = edge + dir * (bw / 2 + 6 * k);
+    const postH = Math.round(30 * k);
+    const bx = Math.round(x - bw / 2);
+    const by = Math.round(gy - postH - bh + 4 * k);
+    ctx.fillStyle = '#2a1438';
+    ctx.fillRect(Math.round(x - 3 * k), by + bh - 2, Math.round(6 * k), postH);
+    ctx.fillStyle = '#9a6a3f';
+    ctx.fillRect(Math.round(x - 1.5 * k), by + bh - 2, Math.round(3 * k), postH - 2);
+    ctx.fillStyle = '#2a1438';
+    ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+    ctx.fillStyle = '#f2d7a4';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#e6c486';
+    ctx.fillRect(bx, by + bh - Math.round(3 * k), bw, Math.round(3 * k));
+    ctx.fillStyle = '#2a1438';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx + 6 * k, by + bh / 2 + k);
+    ctx.textBaseline = 'alphabetic';
+    if (heart) {
+      const hi = img(iconPath('heart'));
+      if (hi) ctx.drawImage(hi, bx + bw - 6 * k - 11 * k, by + (bh - 10 * k) / 2, 11 * k, (hi.height / hi.width) * 11 * k);
     }
   }
 

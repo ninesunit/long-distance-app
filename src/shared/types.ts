@@ -15,7 +15,8 @@ export type Collection =
   | 'doodles' // shared doodle board snapshots
   | 'answers' // daily question answers, id "<day>:<deviceId>"
   | 'dates' // countdowns / plans
-  | 'milestones'; // memories timeline entries
+  | 'milestones' // memories timeline entries
+  | 'gifts'; // trinkets the cat found, links and notes sent as parcels
 
 export const COLLECTIONS: Collection[] = [
   'people',
@@ -29,6 +30,7 @@ export const COLLECTIONS: Collection[] = [
   'answers',
   'dates',
   'milestones',
+  'gifts',
 ];
 
 export interface Rec<T = any> {
@@ -49,6 +51,45 @@ export interface Person {
   mood?: string | null; // one of MOODS ids
   moodAt?: number;
   accent?: string; // personal accent colour
+  /** Silent status flag: changes what the cat does on the partner's screen. */
+  flag?: FlagId | null;
+  flagAt?: number;
+  tz?: string; // IANA time zone, written by each computer itself
+  city?: string | null; // "Manila, Philippines", set in Settings
+  lat?: number | null;
+  lon?: number | null;
+  wx?: Weather | null; // current weather where they are
+}
+
+export type FlagId = 'studying' | 'gaming' | 'eating' | 'hugs' | 'afk';
+
+export interface Weather {
+  temp: number; // degrees C
+  code: number; // WMO weather code
+  day: boolean;
+  at: number;
+}
+
+/** couple/focus: a shared pomodoro. */
+export interface FocusRec {
+  startAt: number;
+  mins: number;
+  by: string;
+  state: 'running' | 'done' | 'stopped';
+  endedBy?: string;
+  endedAt?: number;
+}
+
+/** A parcel: a trinket the cat found, or a link or note, sent to the other person. */
+export interface Gift {
+  kind: 'trinket' | 'link';
+  item?: string; // trinket id (lib/trinkets.ts)
+  url?: string;
+  text?: string;
+  from: string;
+  to: string;
+  at: number;
+  openedAt?: number | null;
 }
 
 export interface CoupleInfo {
@@ -316,10 +357,13 @@ export interface Prefs {
   music: number;
   ambience: number;
   reduceMotion: boolean;
-  dock: { x: number | null; y: number | null; edge: 'bottom' | 'right'; mini?: boolean; mx?: number | null; my?: number | null };
+  /** edge 'bottom' = horizontal bar, 'right' = vertical bar (own saved spot vx/vy). */
+  dock: { x: number | null; y: number | null; edge: 'bottom' | 'right'; mini?: boolean; mx?: number | null; my?: number | null; vx?: number | null; vy?: number | null };
   climbWindows: boolean; // the cat may jump onto app windows
   autoUpdate: boolean; // install updates by itself
   launchAtLogin: boolean;
+  /** The little clock and distance sign on the desktop. */
+  clockBadge?: boolean;
   micId?: string;
   speakerId?: string;
   camId?: string;
@@ -374,7 +418,8 @@ export type BusMsg =
   | { t: 'player-state'; time: number; duration: number; songId: string | null; playing: boolean; level: number }
   | { t: 'walkie-state'; tx: boolean; rx: boolean }
   | { t: 'update-ready'; version: string }
-  | { t: 'cat-call-local' };
+  | { t: 'cat-call-local' }
+  | { t: 'cat-deliver' }; // the cat carries a parcel to the partner's screen
 
 export interface ImportProgress {
   stage: string;
