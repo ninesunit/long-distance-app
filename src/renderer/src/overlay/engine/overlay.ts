@@ -6,8 +6,8 @@
 // travels by walking off a screen edge and appearing on the partner's screen
 // from the other side. The store record couple/cat says where it is.
 
-import type { CatHome, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
-import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef } from '../../lib/sprites';
+import type { CatHome, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
+import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor } from '../../lib/sprites';
 import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
 import { play } from '../../lib/sfx';
@@ -105,6 +105,13 @@ export class OverlayEngine {
   private drag: { kind: 'cat' | 'toy'; id?: string; ox: number; oy: number; sx: number; sy: number; t0: number; moved: boolean; hist: { x: number; y: number; t: number }[] } | null = null;
   private lastDragSend = 0;
   private catBox = { x: 0, y: 0, w: 0, h: 0 };
+  /** The cat drawn at native pixel size, where eyes and ears get tweaked. */
+  private nat = document.createElement('canvas');
+  private natCtx: CanvasRenderingContext2D;
+  private earTwitch = { side: 0, until: 0, next: performance.now() + 4000 };
+  private habits: Habits = { foods: {}, throws: 0, pets: 0 };
+  private stroke = { lastX: 0, dir: 0, flips: [] as number[] };
+  private clicks: number[] = [];
   private glowT = 0;
   private boxToyHidden: string | null = null;
   private lastLevel = 1;
@@ -114,6 +121,9 @@ export class OverlayEngine {
     this.offCtx = this.off.getContext('2d')!;
     this.off.width = 96 * SUPER;
     this.off.height = 80 * SUPER;
+    this.nat.width = 96;
+    this.nat.height = 80;
+    this.natCtx = this.nat.getContext('2d', { willReadFrequently: true })!;
     this.sim = new PetSim({
       width: () => this.W,
       scale: () => this.S,
@@ -131,6 +141,9 @@ export class OverlayEngine {
       feed: (d, xp) => this.feed(d, xp),
       setSleeping: (on) => (this.sleeping = on),
       canVisit: () => this.connected && !!this.partnerId && Date.now() > this.refuseUntil,
+      habits: () => this.habits,
+      learn: (kind, arg) => this.learn(kind, arg),
+      spawnToy: (kind, x) => this.spawnToyAt(kind, x),
     });
     this.resize();
     this.raf = requestAnimationFrame(this.tick);
@@ -253,6 +266,8 @@ export class OverlayEngine {
     if (!this.petRecSeen || rec.origin !== this.me || !this.hasCat) {
       // take the stored needs as truth (partner's write or first load)
       this.needs = currentNeeds(rec.data.needs, Date.now(), false);
+      if (rec.data.drives) this.sim.drives = { ...rec.data.drives };
+      if (rec.data.habits) this.habits = { foods: { ...rec.data.habits.foods }, throws: rec.data.habits.throws ?? 0, pets: rec.data.habits.pets ?? 0 };
     }
     if (this.petRecSeen && prevAcc !== rec.data.accessory) {
       this.fx.emit('sparkle', this.view.x, this.groundY - 40 * this.S, 10, { spread: 3 });
@@ -287,7 +302,14 @@ export class OverlayEngine {
           dragging: false,
           removing: 0,
         });
-        if (fresh) play('pop');
+        if (fresh) {
+          play('pop');
+          const fav = this.sim.favouriteFood();
+          if (fav === r.data.kind && this.hasCat && this.catVisible) {
+            this.sim.excited(tx, r.id);
+            this.fx.emit('heart', this.view.x, this.groundY - this.view.y - 40 * this.S, 8, { spread: 2 });
+          }
+        }
       }
     }
     for (const [id, t] of this.toys) {
@@ -328,7 +350,27 @@ export class OverlayEngine {
       this.lastLevel = lvl;
       this.cb.levelUp(lvl);
     }
-    ld.patch('pet', 'main', { needs, xp: this.pet.xp }, DEFAULT_PET);
+    const d = this.sim.drives;
+    const drives = { play: Math.round(d.play), affection: Math.round(d.affection), curiosity: Math.round(d.curiosity) };
+    ld.patch('pet', 'main', { needs, xp: this.pet.xp, drives, habits: this.habits }, DEFAULT_PET);
+  }
+
+  private learn(kind: 'food' | 'throw' | 'pet', arg?: string) {
+    const h = this.habits;
+    if (kind === 'food' && arg) h.foods[arg] = (h.foods[arg] ?? 0) + 1;
+    if (kind === 'throw') h.throws++;
+    if (kind === 'pet') h.pets++;
+    this.dirtyNeeds++;
+  }
+
+  private spawnToyAt(kind: ToyKind, x: number): string {
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const rec: Toy = { kind, x: Math.min(0.95, Math.max(0.05, x / this.W)), y: 0, permanent: false, by: this.me || 'cat', at: Date.now() };
+    ld.put('toys', id, rec);
+    // show it straight away, rolling out from the dock
+    this.toys.set(id, { id, kind, x, tx: x, y: 30 * this.S, vy: 200, pop: 0, rec, dragging: false, removing: 0 });
+    play('pop');
+    return id;
   }
 
   private removeToy(id: string, eaten: boolean) {
@@ -516,11 +558,32 @@ export class OverlayEngine {
       return true;
     }
     const overCat = this.hitCat(x, y);
+    if (overCat) this.trackStroke(x, y);
     if (overCat !== this.hoverCat) {
       this.hoverCat = overCat;
       this.cb.catHover(overCat ? { x: this.view.x, y: this.catBox.y, name: this.pet.name } : null);
     }
     return overCat || !!this.hitToy(x, y);
+  }
+
+  /** Slow back-and-forth over the head is a stroke; it makes the cat purr. */
+  private trackStroke(x: number, y: number) {
+    const st = this.stroke;
+    const b = this.catBox;
+    const now = performance.now();
+    const onHead = y < b.y + b.h * 0.6;
+    const slow = (this.cursor?.speed ?? 0) < 1100;
+    const dx = x - st.lastX;
+    st.lastX = x;
+    if (!onHead || !slow || Math.abs(dx) < 1) return;
+    const dir = Math.sign(dx);
+    if (st.dir && dir !== st.dir) st.flips.push(now);
+    st.dir = dir;
+    st.flips = st.flips.filter((t) => now - t < 2600);
+    if (st.flips.length >= 3) {
+      this.sim.stroke();
+      if (Math.random() < 0.3) this.fx.emit('heart', this.view.x + rnd(-14, 14) * this.S, b.y + 4, 1, { spread: 0.6 });
+    }
   }
 
   private velocity() {
@@ -560,7 +623,15 @@ export class OverlayEngine {
     if (!d) return;
     if (d.kind === 'cat') {
       if (!d.moved) {
-        // a click is a pet
+        // a click is a pet; a flurry of clicks gets swatted at
+        const now = performance.now();
+        this.clicks = this.clicks.filter((t) => now - t < 1600);
+        this.clicks.push(now);
+        if (this.clicks.length >= 4) {
+          this.clicks = [];
+          this.sim.batCursor(x);
+          return;
+        }
         this.sim.pet();
         this.burst('heart', 6);
         play('heart', 200);
@@ -695,8 +766,14 @@ export class OverlayEngine {
       case 'dust':
         this.fx.emit('dust', this.view.x, this.groundY - this.view.y - 2, 10, { speed: 1.6 });
         break;
+      case 'purr':
+        if (r < dt * 2.2) this.fx.emit('heart', head.x + rnd(-6, 6) * S, head.y - 4 * S, 1, { spread: 0.4, speed: 0.5 });
+        break;
+      case 'shake':
+        if (r < dt * 30) this.fx.emit('drop', this.view.x + rnd(-1, 1) * 26 * S, this.groundY - this.view.y - rnd(10, 36) * S, 1, { vy: -rnd(40, 140), vx: rnd(-1, 1) * 260 });
+        break;
       case 'dizzy':
-        if (r < dt * 7) this.fx.emit('star', head.x + Math.cos(performance.now() / 160) * 14 * S, head.y - 6 * S, 1, { speed: 0.4 });
+        if (r < dt * 7) this.fx.emit('star', head.x + Math.cos(performance.now() / 160) * 14 * S, head.y - 6 * S, 1, { vy: -12, vx: rnd(-20, 20), max: 0.7 });
         break;
     }
     if (s.mood === 'love' && r < dt * 4) this.fx.emit('heart', head.x, head.y, 1);
@@ -748,25 +825,36 @@ export class OverlayEngine {
     const a = this.catVisible ? ANCHORS[base] : undefined;
     if (!a) this.catBox = { x: -999, y: -999, w: 0, h: 0 };
     if (a) {
+      const nc = this.natCtx;
+      nc.setTransform(1, 0, 0, 1, 0, 0);
+      nc.clearRect(0, 0, this.nat.width, this.nat.height);
+      drawCat(nc, pose, this.pet.accessory, (c, an) => this.microAnimate(c, an, pose, s, t));
       this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
       this.offCtx.imageSmoothingEnabled = false;
-      this.offCtx.setTransform(SUPER, 0, 0, SUPER, 0, 0);
-      drawCat(this.offCtx, pose, this.pet.accessory);
+      this.offCtx.drawImage(this.nat, 0, 0, this.nat.width * SUPER, this.nat.height * SUPER);
       const footY = a.foot + 1;
       const cx = this.view.x;
       const gy = this.groundY - this.view.y;
       ctx.save();
+      const onWall = Math.abs(s.rot) > 1;
+      // breathing while it sits about
+      const calm = ['idle', 'sit', 'beg', 'wait', 'peek', 'edgepeek', 'greet', 'groom'].includes(s.mode ?? '');
+      const breath = calm ? Math.sin(t * 2.6) : 0;
+      const bsx = s.sx * (1 - 0.006 * breath);
+      const bsy = s.sy * (1 + 0.014 * breath);
       // soft shadow on the ground
-      const surf = this.surfaceUnder(cx, this.view.y);
+      const surf = onWall ? -999 : this.surfaceUnder(cx, this.view.y);
       const shadowW = a.w * S * 0.36 * Math.max(0.4, 1 - (this.view.y - surf) / (200 * S));
-      ctx.fillStyle = 'rgba(42, 20, 56, 0.16)';
-      ctx.beginPath();
-      ctx.ellipse(cx, this.groundY - surf - 1, shadowW, 3 * S * 0.6, 0, 0, Math.PI * 2);
-      ctx.fill();
+      if (!onWall) {
+        ctx.fillStyle = 'rgba(42, 20, 56, 0.16)';
+        ctx.beginPath();
+        ctx.ellipse(cx, this.groundY - surf - 1, shadowW, 3 * S * 0.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.translate(cx, gy);
       ctx.rotate(s.rot);
-      ctx.scale((s.flip ? -1 : 1) * S * s.sx, S * s.sy);
+      ctx.scale((s.flip ? -1 : 1) * S * bsx, S * bsy);
       if (boxId) {
         // sitting inside the box: only the top half shows
         ctx.beginPath();
@@ -781,7 +869,11 @@ export class OverlayEngine {
       ctx.restore();
       const w = a.w * S * s.sx;
       const h = a.h * S * s.sy;
-      this.catBox = { x: cx - w / 2, y: gy - h, w, h };
+      if (onWall) {
+        // climbing the bezel: the body lies along the wall, back to the screen
+        const into = s.rot < 0 ? -1 : 1;
+        this.catBox = { x: into < 0 ? cx - h : cx, y: gy - w / 2, w: h, h: w };
+      } else this.catBox = { x: cx - w / 2, y: gy - h, w, h };
       if (boxId) {
         const box = this.toys.get(boxId);
         const front = img(toyPath('box_front'));
@@ -819,6 +911,118 @@ export class OverlayEngine {
     this.fx.draw(ctx, S / 2);
     this.drawLaser(ctx, t);
   }
+
+  /**
+   * Small life signs drawn straight into the sprite pixels: eyes that follow
+   * the cursor (or a butterfly), ear twitches, and a paw for grooming.
+   */
+  private microAnimate(c: CanvasRenderingContext2D, a: Anchor, pose: string, s: PetSnap, t: number) {
+    const S = this.S;
+    const now = performance.now();
+    const flip = s.flip ? -1 : 1;
+    const plainEyes = !pose.includes('_') && a.eyes.length === 2;
+    const calm = ['idle', 'sit', 'beg', 'wait', 'peek', 'edgepeek', 'walk', 'greet', 'stalk', 'crouch', 'loaf', 'sleep', 'nap'].includes(s.mode ?? '');
+    const onWall = Math.abs(s.rot) > 1;
+
+    // -- gaze --
+    if (plainEyes && !onWall) {
+      const headX = this.view.x + flip * ((a.face?.[0] ?? a.w / 2) - a.w / 2) * S;
+      const headY = this.groundY - this.view.y - (a.foot - (a.face?.[1] ?? a.h / 2)) * S;
+      let target: { x: number; y: number } | null = null;
+      for (const toy of this.toys.values()) {
+        if (toy.kind === 'butterfly' && Math.abs(toy.x - headX) < 520) target = { x: toy.x, y: this.toyY(toy) - 10 };
+      }
+      const c0 = this.cursor;
+      if (!target && c0 && now - c0.t < 8000 && Math.hypot(c0.x - headX, c0.y - headY) < 1000) target = { x: c0.x, y: c0.y };
+      if (target) {
+        const vx = (target.x - headX) * flip;
+        const vy = target.y - headY;
+        const dx = vx > 40 ? 1 : vx < -40 ? -1 : 0;
+        const dy = vy < -70 ? -1 : vy > 60 ? 1 : 0;
+        if (dx || dy) this.shiftEyes(c, a, dx, dy);
+      }
+    }
+
+    // -- ear twitch (not under a hat or bow) --
+    const acc = accById(this.pet.accessory);
+    const hatOn = acc && (acc.slot === 'hat' || acc.slot === 'ear');
+    if (now > this.earTwitch.next) {
+      if (calm && a.ears.length === 2 && !hatOn) this.earTwitch = { side: Math.random() < 0.5 ? 0 : 1, until: now + 170, next: now + rnd(3500, 9000) };
+      else this.earTwitch.next = now + 2000;
+    }
+    if (now < this.earTwitch.until && a.ears.length === 2 && !hatOn) {
+      const [ex, ey] = a.ears[this.earTwitch.side];
+      const dir = this.earTwitch.side === 0 ? -1 : 1;
+      const rx = ex - 4, ry = Math.max(0, ey - 1), rw = 9, rh = 7;
+      const piece = c.getImageData(rx, ry, rw, rh);
+      c.clearRect(rx, ry, rw, rh);
+      const tmp = this.earTmp ?? (this.earTmp = document.createElement('canvas'));
+      tmp.width = rw;
+      tmp.height = rh;
+      tmp.getContext('2d')!.putImageData(piece, 0, 0);
+      c.drawImage(tmp, rx + dir, ry + 1);
+    }
+
+    // -- grooming paw --
+    if (s.mode === 'groom' && a.face) {
+      // a raised front paw, licked up and down in front of the mouth
+      const bob = Math.round(Math.sin(t * 9) * 1.5);
+      const px = Math.round(a.face[0] + 1);
+      const py = Math.round(a.face[1] + 4 + bob);
+      const PAW = ['.oooo.', 'offffo', 'offffo', 'opfpfo', '.oooo.'];
+      const col: Record<string, string> = { o: '#8f84a8', f: '#e9e3f2', p: '#ecb0c5' };
+      PAW.forEach((row, j) =>
+        [...row].forEach((ch, i) => {
+          if (ch === '.') return;
+          c.fillStyle = col[ch];
+          c.fillRect(px + i, py + j, 1, 1);
+        })
+      );
+      if (bob < 0) {
+        // the tongue at work
+        c.fillStyle = '#e8879f';
+        c.fillRect(px + 2, py - 1, 2, 1);
+      }
+    }
+    void S;
+  }
+  private earTmp: HTMLCanvasElement | null = null;
+
+  /**
+   * Move both pupils one pixel towards where the cat is looking. The eye boxes
+   * stored with the sprites can be a pixel off, so find the dark pupil pixels
+   * around each one and move exactly those.
+   */
+  private shiftEyes(c: CanvasRenderingContext2D, a: Anchor, dx: number, dy: number) {
+    for (const e of a.eyes as any[]) {
+      if (e.x0 == null) continue;
+      const rx = e.x0 - 2, ry = e.y0 - 2, rw = e.x1 - e.x0 + 5, rh = e.y1 - e.y0 + 5;
+      const region = c.getImageData(rx, ry, rw, rh);
+      const d = region.data;
+      let x0 = 99, y0 = 99, x1 = -1, y1 = -1;
+      for (let j = 0; j < rh; j++)
+        for (let i = 0; i < rw; i++) {
+          const k = (j * rw + i) * 4;
+          if (d[k + 3] > 200 && d[k] + d[k + 1] + d[k + 2] < 260) {
+            x0 = Math.min(x0, i); x1 = Math.max(x1, i);
+            y0 = Math.min(y0, j); y1 = Math.max(y1, j);
+          }
+        }
+      if (x1 < 0 || x1 - x0 > 4 || y1 - y0 > 6) continue;
+      const w = x1 - x0 + 1, h = y1 - y0 + 1;
+      // fur colour from just above the eye
+      const fk = (Math.max(0, y0 - 1) * rw + x0 + 1) * 4;
+      const eye = c.getImageData(rx + x0, ry + y0, w, h);
+      c.fillStyle = `rgb(${d[fk]},${d[fk + 1]},${d[fk + 2]})`;
+      c.fillRect(rx + x0, ry + y0, w, h);
+      const tmp = this.eyeTmp ?? (this.eyeTmp = document.createElement('canvas'));
+      tmp.width = w;
+      tmp.height = h;
+      tmp.getContext('2d')!.putImageData(eye, 0, 0);
+      c.drawImage(tmp, rx + x0 + dx, ry + y0 + dy);
+    }
+  }
+  private eyeTmp: HTMLCanvasElement | null = null;
 
   private drawToy(toy: ToyDisplay, t: number) {
     const ctx = this.ctx;

@@ -103,12 +103,19 @@ const REF_EAR_GAP = 17;
  * Draw the cat (pose) with an optional accessory into ctx at native scale,
  * with the sprite's top-left at (0,0). Returns false if images aren't ready.
  */
-export function drawCat(ctx: CanvasRenderingContext2D, pose: string, accessory: string | null): boolean {
+export function drawCat(
+  ctx: CanvasRenderingContext2D,
+  pose: string,
+  accessory: string | null,
+  /** Runs after the body is drawn and before the accessory (for eye and ear tweaks). */
+  post?: (ctx: CanvasRenderingContext2D, a: Anchor) => void
+): boolean {
   const base = pose.split('_')[0];
   const a = ANCHORS[base];
   const im = img(catPath(pose)) ?? img(catPath(base));
   if (!im || !a) return false;
   ctx.drawImage(im, 0, 0);
+  post?.(ctx, a);
   const acc = accById(accessory);
   if (!acc) return true;
   const ai = img(accPath(acc.id));

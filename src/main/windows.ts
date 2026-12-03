@@ -6,8 +6,20 @@ let baseUrl = 'http://localhost:5173';
 export function setRendererBase(url: string) {
   baseUrl = url;
 }
+/**
+ * Chromium keeps page zoom per host, so the hub (which is zoomed out a little)
+ * is served from "localhost" and the overlay and dock from "127.0.0.1". Same
+ * local server, but the hub's zoom can no longer shrink the overlay, which
+ * threw off clicking the cat and the laser position.
+ */
 export function rendererUrl(page: string) {
-  return `${baseUrl}/${page}`;
+  try {
+    const u = new URL(baseUrl);
+    u.hostname = page.startsWith('hub') ? 'localhost' : '127.0.0.1';
+    return `${u.origin}/${page}`;
+  } catch {
+    return `${baseUrl}/${page}`;
+  }
 }
 
 const preload = path.join(__dirname, '..', 'preload', 'index.js');
@@ -79,6 +91,8 @@ export function createOverlay(): BrowserWindow {
   win.setIgnoreMouseEvents(true, { forward: true });
   win.setAlwaysOnTop(true, 'screen-saver', 1);
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // always 100%: its coordinates must match the screen exactly
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(1));
   win.loadURL(rendererUrl('overlay.html'));
   win.once('ready-to-show', () => win.showInactive());
   win.webContents.on('render-process-gone', () => !win.isDestroyed() && win.webContents.reload());
@@ -159,6 +173,8 @@ export function createDock(pos: { x: number | null; y: number | null; mini?: boo
   });
   win.setAlwaysOnTop(true, 'floating');
   win.setIgnoreMouseEvents(true, { forward: true });
+  // always 100%: its coordinates must match the screen exactly
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(1));
   win.loadURL(rendererUrl('dock.html'));
   win.once('ready-to-show', () => win.showInactive());
   win.webContents.on('render-process-gone', () => !win.isDestroyed() && win.webContents.reload());

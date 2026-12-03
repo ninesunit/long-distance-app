@@ -129,6 +129,9 @@ async function launch(profile) {
     await ovA.screenshot({ path: path.join(shots, 'a_overlay.png') });
     await ovB.screenshot({ path: path.join(shots, 'b_overlay.png') });
     ok('overlays render', true);
+    // the hub is zoomed out; that must never leak into the overlay (it broke clicks and the laser)
+    const zoomInfo = await ovA.evaluate(() => ({ css: innerWidth, screen: window.__ldEngine.W }));
+    ok('overlay renders at 100% so clicks and the laser line up', Math.abs(zoomInfo.css - zoomInfo.screen) < 2, `${zoomInfo.css} css px on a ${zoomInfo.screen} px screen`);
 
     const vis = async (w) => w.evaluate(() => window.__ldEngine.catVisible && !window.__ldEngine.sim.gone);
     const catDiag = (w) => w.evaluate(() => { const e = window.__ldEngine; return JSON.stringify({ me: e.me, partner: e.partnerId, conn: e.connected, has: e.hasCat, vis: e.catVisible, gone: e.sim.gone, mode: e.sim.mode, x: Math.round(e.sim.x), home: e['catHome'] }); });

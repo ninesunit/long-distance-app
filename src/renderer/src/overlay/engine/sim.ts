@@ -44,7 +44,17 @@ export type Mode =
   | 'loaf'
   | 'leave' // walking off the screen edge, to the partner's screen
   | 'gone' // off this screen
-  | 'dizzy'; // after a hard fling, or after being called back and forth
+  | 'dizzy' // after a hard fling, or after being called back and forth
+  | 'purr' // being stroked
+  | 'groom' // licking a paw
+  | 'shake' // shaking itself dry
+  | 'bat' // knocking a toy towards the cursor
+  | 'wait' // waiting for the person to throw the toy back
+  | 'edgeout' // slipping half off the screen edge
+  | 'edgepeek' // peeking back in from the bezel
+  | 'wallclimb' // climbing up the side of the screen
+  | 'wallhang'
+  | 'wallslide';
 
 export interface ToyView {
   id: string;
@@ -86,6 +96,19 @@ export interface SimEnv {
   setSleeping: (on: boolean) => void;
   /** True when the cat may wander off to the partner's screen on its own. */
   canVisit?: () => boolean;
+  /** What it has learned so far, and a way to learn more. */
+  habits?: () => { foods: Partial<Record<string, number>>; throws: number; pets: number };
+  learn?: (kind: 'food' | 'throw' | 'pet', arg?: string) => void;
+  /** Bring out a toy (the cat fetches its own yarn); returns its id. */
+  spawnToy?: (kind: ToyKind, x: number) => string;
+  /** Local hour, overridable for tests. */
+  hour?: () => number;
+}
+
+export interface Drives {
+  play: number;
+  affection: number;
+  curiosity: number;
 }
 
 const WALK = ['walk0', 'walk1', 'walk2', 'walk3'];
@@ -151,6 +174,14 @@ export class PetSim {
   private spin = 0;
   private arrivedAt = Date.now();
   private entering = false;
+  /** Inner drives that rise over time and fall when satisfied. */
+  drives: Drives = { play: 45, affection: 40, curiosity: 50 };
+  private lastSelfPlay = 0;
+  private waitToyX = 0;
+  private climbH = 0;
+  private wallDir: 1 | -1 = 1;
+  private strokeUntil = 0;
+  private sunny = false;
 
   constructor(private env: SimEnv) {
     this.x = env.width() * rnd(0.3, 0.7);
@@ -158,6 +189,45 @@ export class PetSim {
 
   get catW() {
     return 62 * this.env.scale();
+  }
+
+  private hour() {
+    return this.env.hour ? this.env.hour() : new Date().getHours();
+  }
+
+  private habits() {
+    return this.env.habits?.() ?? { foods: {}, throws: 0, pets: 0 };
+  }
+
+  /** Thrown around a lot: it stops getting dizzy and lands like an acrobat. */
+  get fearless() {
+    return this.habits().throws >= 12;
+  }
+
+  /** Petted a lot: it wants attention more often and purrs faster. */
+  get clingy() {
+    return this.habits().pets >= 30;
+  }
+
+  /** The food it has eaten most, once there is a clear favourite. */
+  favouriteFood(): string | null {
+    const f = this.habits().foods;
+    const total = Object.values(f).reduce((a: number, b) => a + (b ?? 0), 0);
+    let best: string | null = null;
+    let n = 0;
+    for (const [k, v] of Object.entries(f)) if ((v ?? 0) > n) [best, n] = [k, v ?? 0];
+    return best && n >= 3 && n / Math.max(1, total) >= 0.35 ? best : null;
+  }
+
+  /** Foods it rarely gets: it sniffs those suspiciously first. */
+  private picky(kind: string) {
+    const f = this.habits().foods;
+    const total = Object.values(f).reduce((a: number, b) => a + (b ?? 0), 0);
+    return total >= 6 && (f[kind] ?? 0) / total < 0.1;
+  }
+
+  private bumpDrive(k: keyof Drives, d: number) {
+    this.drives[k] = clamp(this.drives[k] + d, 0, 100);
   }
 
   /** Height above the ground right now. */
@@ -177,7 +247,10 @@ export class PetSim {
     this.sx = 1;
     this.sy = 1;
     this.rot = 0;
-    if (mode !== 'sleep' && mode !== 'nap' && mode !== 'loaf') this.env.setSleeping(false);
+    if (mode !== 'sleep' && mode !== 'nap' && mode !== 'loaf') {
+      this.env.setSleeping(false);
+      this.sunny = false;
+    }
   }
 
   private ledge(): LedgeView | null {
@@ -289,12 +362,15 @@ export class PetSim {
     const speed = Math.hypot(this.vx, this.vy);
     // a real throw makes it tumble; a gentle drop just falls
     this.spin = speed > 700 ? clamp(this.vx * 0.006, -14, 14) || 6 : 0;
+    if (speed > 1200) this.env.learn?.('throw');
     if (speed > 900) this.env.sound('whoosh');
     this.set('fall');
   }
 
   pet() {
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump') return;
+    this.env.learn?.('pet');
+    this.bumpDrive('affection', -18);
     const wasAsleep = this.mode === 'sleep' || this.mode === 'nap' || this.mode === 'loaf';
     this.plan = null;
     this.lastPet = Date.now();
@@ -367,6 +443,47 @@ export class PetSim {
     this.facing = from === 'left' ? 1 : -1;
     this.set('walk');
     this.say('love', 2);
+  }
+
+  /** Slow strokes over the head: eyes closed, purring. */
+  stroke() {
+    if (this.gone || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'].includes(this.mode)) return;
+    this.lastAttention = Date.now();
+    this.strokeUntil = performance.now() + 1800;
+    if (this.mode !== 'purr') {
+      this.plan = null;
+      this.set('purr', 2);
+      this.env.sound('purr');
+      this.env.learn?.('pet');
+      this.env.feed({ happiness: 5 }, 2);
+    }
+  }
+
+  /** Clicked rapidly: playful swat at the cursor, or a startled jump. */
+  batCursor(x: number) {
+    if (this.gone || ['held', 'fall', 'jump', 'leave'].includes(this.mode) || this.perch) return;
+    this.plan = null;
+    this.facing = x >= this.x ? 1 : -1;
+    if (this.drives.play > 40) {
+      this.say('!', 0.8);
+      this.jump(clamp(x, this.catW, this.env.width() - this.catW), 0, 34 * this.env.scale(), 0.4);
+      this.bumpDrive('play', -8);
+    } else {
+      this.set('startled', 0.7);
+      this.say('!', 1);
+      this.vy = 600 * (this.env.scale() / 2);
+      this.env.sound('hiss');
+    }
+  }
+
+  /** Its favourite food just appeared: excited, and off it goes. */
+  excited(x: number, toyId: string) {
+    if (this.gone || ['held', 'fall', 'jump', 'leave', 'eat', 'drink', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'].includes(this.mode) || this.perch) return;
+    this.say('love', 2.4);
+    this.env.sound('meow-happy');
+    this.toyId = toyId;
+    const side = x > this.x ? -1 : 1;
+    this.walkTo(x + side * this.catW * 0.42, { mode: 'eat', dur: 3.4, toyId }, true);
   }
 
   /** Called back and forth too often: sit down, dizzy and grumpy. */
@@ -450,8 +567,12 @@ export class PetSim {
     if (this.gone) return;
     const n = this.env.needs();
     const toys = this.env.toys();
-    const hour = new Date().getHours();
+    const hour = this.hour();
     const night = hour >= 0 && hour < 6;
+    const midnight = hour >= 23 || hour < 2;
+    const morning = hour >= 6 && hour < 10;
+    const afternoon = hour >= 13 && hour < 16;
+    const D = this.drives;
     const S = this.env.scale();
     const idle = this.env.userIdle();
     const cur = this.env.cursor();
@@ -467,6 +588,11 @@ export class PetSim {
       const side = t.x > this.x ? -1 : 1;
       this.toyId = t.id;
       const far = Math.abs(t.x - this.x) > 380 * (S / 1.4);
+      // a food it hardly ever gets: sniff it suspiciously first
+      if ((mode === 'eat' || mode === 'drink') && this.picky(t.kind) && n.fullness > 25) {
+        this.toyId = t.id;
+        return this.walkTo(t.x + side * this.catW * 0.5, { mode: 'sniff', dur: 1.6, toyId: t.id }, far);
+      }
       this.walkTo(t.x + side * this.catW * offset, { mode, dur, toyId: t.id }, far || (n.energy > 40 && Math.random() < 0.3));
     };
 
@@ -490,6 +616,8 @@ export class PetSim {
     if (n.energy < 18 || (night && n.energy < 60 && Math.random() < 0.5)) {
       const p = find(['pillow']);
       if (p) return goTo(p, 'nap', rnd(25, 50), 0);
+      const fire = find(['campfire']);
+      if (fire) return goTo(fire, 'warm', rnd(20, 40), 0.62);
       this.set(onLedge ? 'loaf' : 'sleep', rnd(25, 60));
       this.env.setSleeping(true);
       return;
@@ -530,34 +658,59 @@ export class PetSim {
       );
       if (ledges.length) options.push([7, () => this.goClimb(pick(ledges))]);
     } else {
+      const sleepy = (n.energy < 60 ? 9 : 2) * (afternoon && n.energy < 80 ? 2.2 : 1);
       options.push(
-        [22, () => this.walkTo(this.x + rnd(-1, 1) * W * 0.35, null)],
+        [22 * (0.6 + D.curiosity / 100), () => this.walkTo(this.x + rnd(-1, 1) * W * 0.35, null)],
         [9, () => this.walkTo(rnd(0.1, 0.9) * W, null, n.energy > 60)],
         [12, () => this.set('idle', rnd(2, 5))],
         [14, () => this.set('sit', rnd(4, 9))],
-        [5, () => this.set('stretch', 1.4)],
+        [5 * (morning ? 3 : 1), () => this.set('stretch', 1.4)],
+        [6, () => this.set('groom', rnd(2.5, 4.5))],
         [
-          n.energy < 60 ? 9 : 2,
+          sleepy,
           () => {
-            this.set('sleep', rnd(18, 45));
+            // afternoon naps are long, flat sun-naps
+            this.sunny = afternoon;
+            this.set('sleep', rnd(18, 45) * (afternoon ? 1.6 : 1));
             this.env.setSleeping(true);
           },
-        ]
+        ],
+        // explore the screen edges
+        [2 + D.curiosity / 25, () => this.goEdgePeek()],
+        [1 + D.curiosity / 40 + (D.play > 60 ? 2 : 0), () => this.goWallClimb()]
       );
+      // pounce on a cursor that has been sitting still
+      if (cur && cur.still > 10 && cur.h < 260 * S && Math.abs(cur.x - this.x) < 620 * (S / 1.4) && D.play > 35 && n.energy > 30) {
+        options.push([
+          6 + D.play / 10,
+          () => {
+            this.stalkX = cur.x;
+            this.stalkH = Math.max(this.abs, cur.h);
+            this.facing = cur.x >= this.x ? 1 : -1;
+            this.set('stalk', rnd(1.2, 2));
+          },
+        ]);
+      }
+      // bored and playful: fetch the yarn and ask to play
+      if (D.play > 75 && n.energy > 35 && Date.now() - this.lastSelfPlay > 3 * 60_000 && (!cur || cur.still > 8 || idle > 8)) {
+        options.push([10, () => this.goFetchToy()]);
+      }
       if (ledges.length) {
         // Cats like being up high, and especially on whatever you are using.
         const front = ledges.find((l) => l.front);
-        options.push([front ? 14 : 9, () => this.goClimb(front && Math.random() < 0.6 ? front : pick(ledges))]);
+        options.push([(front ? 14 : 9) * (0.5 + D.curiosity / 70), () => this.goClimb(front && Math.random() < 0.6 ? front : pick(ledges))]);
       }
-      if (n.energy > 75 && Math.random() < 0.5) options.push([3, () => this.startZoomies()]);
+      if (n.energy > 75 && Math.random() < 0.5) options.push([3 + (D.play > 70 ? 4 : 0), () => this.startZoomies()]);
+      // the midnight crazies
+      if (midnight && n.energy > 40) options.push([10, () => this.startZoomies()]);
       // Every so often, go and see the other person.
       if (this.env.canVisit?.() && Date.now() - this.arrivedAt > 6 * 60_000 && idle < 120) options.push([1.4, () => this.leave(undefined, false)]);
       // Keep you company: wander over to where the mouse is resting.
       if (cur && cur.still > 3 && cur.h < 220 * S && Math.abs(cur.x - this.x) > 160 * S) {
-        options.push([8, () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.8, { mode: 'sit', dur: rnd(5, 10) })]);
+        options.push([8 * (0.5 + D.affection / 60) * (this.clingy ? 1.5 : 1), () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.8, { mode: 'sit', dur: rnd(5, 10) })]);
       }
-      // Ignored for a while: ask for attention.
-      if (cur && idle < 15 && Date.now() - this.lastAttention > 20 * 60_000) {
+      // Ignored for a while, or just wanting love: ask for attention.
+      if (cur && idle < 15 && (Date.now() - this.lastAttention > 20 * 60_000 || (D.affection > 80 && Date.now() - this.lastAttention > 90_000))) {
         options.push([
           12,
           () => {
@@ -608,6 +761,41 @@ export class PetSim {
       if (r <= 0) return fn();
     }
     options[0][1]();
+  }
+
+  /** Walk to a screen edge, slip half off it, then peek back in. */
+  private goEdgePeek() {
+    const W = this.env.width();
+    const [a, b] = this.bounds();
+    const right = this.x > W / 2 ? Math.random() < 0.75 : Math.random() < 0.25;
+    this.walkTo(right ? b : a, { mode: 'edgeout', dur: right ? 1 : -1 });
+  }
+
+  /** Walk to a screen edge and climb up the side of the monitor. */
+  private goWallClimb() {
+    const W = this.env.width();
+    const [a, b] = this.bounds();
+    const right = this.x > W / 2;
+    this.walkTo(right ? b : a, { mode: 'wallclimb', dur: right ? 1 : -1 }, true);
+  }
+
+  /** Bored: bring out the yarn (or find a toy), knock it to you, and wait. */
+  private goFetchToy() {
+    const W = this.env.width();
+    this.lastSelfPlay = Date.now();
+    const toys = this.env.toys().filter((t) => t.kind === 'yarn' || t.kind === 'mouse');
+    let toy = toys.sort((p, q) => Math.abs(p.x - this.x) - Math.abs(q.x - this.x))[0];
+    if (!toy && this.env.spawnToy) {
+      // from the dock, in the middle of the screen
+      const x = W / 2 + rnd(-60, 60);
+      const id = this.env.spawnToy('yarn', x);
+      toy = { id, kind: 'yarn', x, permanent: false };
+    }
+    if (!toy) return this.set('sit', 3);
+    this.toyId = toy.id;
+    const side = toy.x > this.x ? -1 : 1;
+    this.say('!', 1);
+    this.walkTo(toy.x + side * this.catW * 0.45, { mode: 'bat', toyId: toy.id }, true);
   }
 
   private startZoomies() {
@@ -686,6 +874,35 @@ export class PetSim {
         this.set('warm', p.dur);
         this.say('warm', 2);
         return;
+      case 'edgeout':
+        this.leaveDir = (p.dur ?? 1) > 0 ? 1 : -1;
+        this.facing = this.leaveDir;
+        this.entering = true;
+        this.set('edgeout');
+        return;
+      case 'wallclimb': {
+        this.wallDir = (p.dur ?? 1) > 0 ? 1 : -1;
+        this.facing = this.wallDir;
+        const S = this.env.scale();
+        this.climbH = rnd(140 * S, Math.min(this.env.groundH() * 0.62, 420 * S));
+        this.entering = true;
+        this.set('wallclimb');
+        this.env.sound('jump');
+        return;
+      }
+      case 'bat': {
+        const t = this.env.toys().find((q) => q.id === p.toyId);
+        if (!t) return this.set('idle', 1);
+        const cur = this.env.cursor();
+        const W = this.env.width();
+        const m = this.catW / 2 + 4;
+        const to = clamp(cur ? cur.x + (cur.x > t.x ? -1 : 1) * 50 * this.env.scale() : t.x + this.facing * 240, m, W - m);
+        this.facing = to >= this.x ? 1 : -1;
+        this.toyId = t.id;
+        this.set('bat', 0.5);
+        this.plan = { mode: 'bat', toyId: t.id, toX: to };
+        return;
+      }
       default:
         this.set(p.mode, p.dur ?? 3);
     }
@@ -739,6 +956,18 @@ export class PetSim {
     this.fx = '';
     this.trackLedge();
 
+    // drives drift up over time and are worked off by what the cat does
+    {
+      const h = this.hour();
+      const nightOwl = h >= 22 || h < 3;
+      this.bumpDrive('play', dt * 0.09 * (nightOwl ? 1.6 : 1));
+      this.bumpDrive('affection', dt * 0.05 * (this.clingy ? 1.6 : 1));
+      this.bumpDrive('curiosity', dt * 0.07);
+      if (['play', 'pounce', 'chase', 'zoomies', 'stalk', 'bat', 'wallclimb'].includes(this.mode)) this.bumpDrive('play', -dt * 5);
+      if (this.mode === 'purr' || this.mode === 'happy') this.bumpDrive('affection', -dt * 10);
+      if (['sniff', 'peek', 'edgepeek', 'wallhang', 'crouch'].includes(this.mode) || (this.perch && this.mode === 'walk')) this.bumpDrive('curiosity', -dt * 6);
+    }
+
     // Welcome back after being away from the computer.
     const idle = this.env.userIdle();
     if (this.wasAway && idle < 3) {
@@ -755,7 +984,7 @@ export class PetSim {
     // Laser interrupts most things.
     const laser = this.env.laser();
     if (laser) this.lastLaser = performance.now();
-    if (laser && !['held', 'fall', 'jump', 'chase', 'startled', 'land', 'crouch', 'leave', 'gone'].includes(this.mode)) {
+    if (laser && !['held', 'fall', 'jump', 'chase', 'startled', 'land', 'crouch', 'leave', 'gone', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'].includes(this.mode)) {
       this.plan = null;
       if (this.perch) this.dropFromHere(Math.sign(laser.x - this.x) * 120);
       else this.set('chase');
@@ -830,7 +1059,8 @@ export class PetSim {
         break;
       }
       case 'stretch': {
-        this.pose = 'stand';
+        const h = this.hour();
+        this.pose = h >= 6 && h < 10 && this.t > this.dur * 0.3 && this.t < this.dur * 0.75 ? 'sit_happy' : 'stand';
         const k = Math.sin(Math.min(1, this.t / this.dur) * Math.PI);
         this.sx = 1 + 0.14 * k;
         this.sy = 1 - 0.12 * k;
@@ -911,7 +1141,13 @@ export class PetSim {
             this.env.feed({ energy: -6, happiness: 4 }, 2);
           } else {
             this.plan = { mode: 'zoomies', toX: this.x < W / 2 ? rnd(0.65, 0.95) * W : rnd(0.05, 0.35) * W };
-            if (Math.random() < 0.4) this.jump(this.x + this.facing * 30 * S, 0, 30 * S, 0.35);
+            const h = this.hour();
+            const wild = h >= 23 || h < 2;
+            if (wild && (this.x < W * 0.12 || this.x > W * 0.88)) {
+              // leap at the screen edge and kick off it
+              this.jump(this.x - this.facing * 70 * S, 0, 110 * S, 0.6);
+              this.say('!', 0.6);
+            } else if (Math.random() < 0.4) this.jump(this.x + this.facing * 30 * S, 0, 30 * S, 0.35);
           }
         }
         break;
@@ -935,6 +1171,149 @@ export class PetSim {
       case 'gone':
         this.pose = 'sit';
         break;
+      case 'purr': {
+        // eyes closed, chin up, a fast little rumble
+        this.pose = 'sit_happy';
+        this.sy = 1 + 0.018 * Math.sin(this.t * (this.clingy ? 30 : 22));
+        this.fx = 'purr';
+        if (cur) this.facing = cur.x >= this.x ? 1 : -1;
+        if (Math.floor(this.t / 3) !== Math.floor((this.t - dt) / 3)) {
+          this.env.feed({ happiness: 3 }, 1);
+          this.env.sound('purr');
+        }
+        if (performance.now() > this.strokeUntil && this.t > this.dur) {
+          this.say('love', 1.6);
+          this.set('sit', rnd(2, 4));
+        }
+        break;
+      }
+      case 'groom': {
+        this.pose = 'sit_happy';
+        this.fx = 'groom';
+        this.rot = Math.sin(this.t * 4) * 0.035;
+        if (this.t > this.dur) this.decide();
+        break;
+      }
+      case 'shake': {
+        this.pose = 'stand';
+        this.x += Math.sin(this.t * 70) * 1.6;
+        this.sx = 1 + 0.05 * Math.sin(this.t * 70);
+        this.fx = 'shake';
+        if (this.t > this.dur) this.walkTo(this.x - this.facing * 140 * S, null);
+        break;
+      }
+      case 'bat': {
+        // a quick swipe that sends the toy towards the person
+        this.pose = this.t < 0.18 ? 'jump' : 'stand';
+        this.sx = this.t < 0.18 ? 0.94 : 1.04;
+        if (this.t > 0.18 && this.t - dt <= 0.18 && this.toyId && this.plan?.toX != null) {
+          this.env.moveToy(this.toyId, this.plan.toX, true);
+          this.env.sound('pop');
+        }
+        if (this.t > this.dur) {
+          const to = this.plan?.toX ?? this.x;
+          const t = this.toyId;
+          this.plan = null;
+          // trot after it and wait to see if you throw it
+          this.walkTo(to - this.facing * this.catW * 0.9, { mode: 'wait', dur: 10, toyId: t ?? undefined });
+        }
+        break;
+      }
+      case 'wait': {
+        this.pose = 'sit';
+        const toy = this.env.toys().find((q) => q.id === this.toyId);
+        if (this.t < dt * 2 && toy) this.waitToyX = toy.x;
+        if (cur) this.facing = cur.x >= this.x ? 1 : -1;
+        this.sy = 1 + 0.025 * Math.sin(this.t * 7);
+        if (Math.floor(this.t / 2.6) !== Math.floor((this.t - dt) / 2.6)) {
+          this.say('!', 0.8);
+          this.env.sound('meow-small');
+        }
+        if (toy && Math.abs(toy.x - this.waitToyX) > 60) {
+          // you threw it: chase it down
+          this.say('!', 0.8);
+          this.walkTo(toy.x + (toy.x > this.x ? -1 : 1) * this.catW * 0.5, { mode: 'play', dur: rnd(4, 7), toyId: toy.id }, true);
+          this.bumpDrive('affection', -15);
+          break;
+        }
+        if (!toy || this.t > this.dur) {
+          this.say('?', 1.4);
+          this.set('sit', rnd(2, 4));
+        }
+        break;
+      }
+      case 'edgeout': {
+        // slip off the edge until only the front half shows
+        const speed = 30 * S;
+        this.x += this.leaveDir * speed * dt;
+        this.pose = WALK[Math.floor(this.animT * 7) % 4];
+        const out = this.leaveDir > 0 ? W + this.catW * 0.1 : -this.catW * 0.1;
+        if ((this.leaveDir > 0 && this.x >= out) || (this.leaveDir < 0 && this.x <= out)) {
+          this.x = out;
+          this.facing = this.leaveDir > 0 ? -1 : 1;
+          this.set('edgepeek', rnd(2.5, 5));
+        }
+        break;
+      }
+      case 'edgepeek': {
+        // half hidden behind the bezel, watching the cursor
+        this.entering = true;
+        this.pose = 'stand';
+        this.rot = this.facing * 0.1 * Math.sin(Math.min(1, this.t * 2) * Math.PI * 0.5);
+        if (Math.random() < dt * 0.5) this.say('?', 0.8);
+        if (this.t > this.dur) {
+          const [a, b] = this.bounds();
+          this.walkTo(this.leaveDir > 0 ? b - rnd(40, 160) * S : a + rnd(40, 160) * S, null);
+          this.entering = true;
+        }
+        break;
+      }
+      case 'wallclimb': {
+        // up the side of the monitor, paws on the bezel
+        this.x = this.wallDir > 0 ? W - 3 : 3;
+        this.facing = this.wallDir;
+        this.base = 0;
+        this.perch = null;
+        this.y = Math.min(this.climbH, this.y + 52 * S * dt);
+        this.pose = WALK[Math.floor(this.animT * 9) % 4];
+        this.rot = -this.facing * Math.PI / 2;
+        if (this.y >= this.climbH) this.set('wallhang', rnd(1.2, 2.6));
+        break;
+      }
+      case 'wallhang': {
+        this.x = this.wallDir > 0 ? W - 3 : 3;
+        this.pose = 'stand';
+        this.rot = -this.facing * Math.PI / 2;
+        this.sx = 1 + 0.02 * Math.sin(this.t * 8);
+        if (this.t > this.dur) {
+          this.vy = 0;
+          this.set('wallslide');
+          this.say('!', 0.8);
+        }
+        break;
+      }
+      case 'wallslide': {
+        // claws squeaking down the bezel
+        this.x = this.wallDir > 0 ? W - 3 : 3;
+        this.vy = Math.max(this.vy - 900 * (S / 2) * dt, -360 * S);
+        this.y = Math.max(0, this.y + this.vy * dt);
+        this.pose = 'jump';
+        this.rot = -this.facing * Math.PI / 2;
+        this.sx = 0.96;
+        if (Math.random() < dt * 10) this.fx = 'dust';
+        if (this.y <= 0) {
+          this.y = 0;
+          this.vy = 0;
+          const [a, b] = this.bounds();
+          this.x = this.wallDir > 0 ? b : a;
+          this.facing = this.wallDir > 0 ? -1 : 1;
+          this.entering = false;
+          this.set('land', 0.32);
+          this.env.sound('land');
+          this.fx = 'dust';
+        }
+        break;
+      }
       case 'dizzy': {
         this.pose = 'sit';
         this.rot = Math.sin(this.t * 7) * 0.08;
@@ -1113,7 +1492,11 @@ export class PetSim {
             this.landOn(null, 0);
             this.env.sound('land');
             this.fx = 'dust';
-            if (wasTumbling) {
+            if (wasTumbling && this.fearless) {
+              // an old hand at being thrown: lands on its feet, pleased
+              this.set('land', 0.32);
+              this.say('love', 1.2);
+            } else if (wasTumbling) {
               this.set('dizzy', 1.8);
               this.say('?', 1.4);
             } else this.set('land', 0.32);
@@ -1142,7 +1525,9 @@ export class PetSim {
         this.vy -= 2600 * (S / 2) * dt;
         this.y = Math.max(0, this.y + this.vy * dt);
         this.x += (Math.random() - 0.5) * 2;
-        this.sy = 1.1;
+        // fur puffed out
+        this.sx = 1.14;
+        this.sy = 1.12;
         if (this.t > this.dur && this.y <= 0) {
           this.y = 0;
           this.vy = 0;
@@ -1154,7 +1539,7 @@ export class PetSim {
         this.pose = 'sit';
         this.x += Math.sin(this.t * 60) * (this.t % 1.2 < 0.35 ? 1.2 : 0);
         this.fx = 'drip';
-        if (this.t > this.dur) this.walkTo(this.x - this.facing * 140 * S, null);
+        if (this.t > this.dur) this.set('shake', 0.9);
         break;
       }
       case 'eat':
@@ -1170,8 +1555,11 @@ export class PetSim {
             this.env.feed(kind === 'cupcake' ? { fullness: 18, energy: 14, happiness: 6 } : { fullness: 32, happiness: 5 }, 5);
           } else this.env.feed({ thirst: 40, happiness: 3 }, 4);
           if (toy && !toy.permanent) this.env.consumeToy(toy.id);
+          if (this.mode === 'eat' && toy) this.env.learn?.('food', toy.kind);
+          if (this.mode === 'drink') this.env.learn?.('food', 'milk');
           this.say('love', 1.6);
-          this.set('sit', rnd(2, 4));
+          if (Math.random() < 0.45) this.set('groom', rnd(2.5, 4));
+          else this.set('sit', rnd(2, 4));
           this.toyId = null;
         }
         break;
@@ -1187,7 +1575,8 @@ export class PetSim {
       case 'sleep': {
         this.pose = 'sleep';
         this.y = this.mode === 'nap' ? 7 * S : 0;
-        this.sy = 1 + 0.025 * Math.sin(this.t * 2.2);
+        this.sy = (this.sunny && this.mode === 'sleep' ? 0.9 : 1) + 0.025 * Math.sin(this.t * 2.2);
+        if (this.sunny && this.mode === 'sleep') this.sx = 1.08;
         this.fx = 'zzz';
         const n = this.env.needs();
         const away = this.env.userIdle() > 300;
@@ -1212,9 +1601,22 @@ export class PetSim {
       }
       case 'sniff': {
         this.pose = 'stand';
+        this.bumpDrive('curiosity', -dt * 4);
         this.sx = 1 + 0.03 * Math.sin(this.t * 18);
         if (this.t > this.dur) {
           const toy = this.env.toys().find((x) => x.id === this.toyId);
+          const food = toy && ['sushi', 'fish', 'cupcake', 'milk'].includes(toy.kind);
+          if (food && toy) {
+            // picky: give it a go, or walk off unimpressed
+            if (Math.random() < 0.6) {
+              this.set(toy.kind === 'milk' ? 'drink' : 'eat', 3.2);
+              this.say('?', 1);
+            } else {
+              this.say('grumpy', 1.6);
+              this.walkTo(this.x - this.facing * this.catW * 1.6, null);
+            }
+            break;
+          }
           if (toy?.kind === 'flower' || Math.random() < 0.3) {
             this.set('sneeze', 0.8);
             this.env.sound('sneeze');
@@ -1304,9 +1706,9 @@ export class PetSim {
     if (this.entering) {
       const [lo, hi] = this.bounds();
       if (this.x >= lo && this.x <= hi) this.entering = false;
-      else if (this.mode !== 'walk' && this.mode !== 'run' && this.mode !== 'leave') this.entering = false;
+      else if (!['walk', 'run', 'leave', 'edgeout', 'edgepeek', 'wallclimb', 'wallhang', 'wallslide'].includes(this.mode)) this.entering = false;
     }
-    if (this.mode === 'leave' || this.mode === 'gone' || this.entering) {
+    if (['leave', 'gone', 'edgeout', 'edgepeek', 'wallclimb', 'wallhang', 'wallslide'].includes(this.mode) || this.entering) {
       // travelling
     } else if (this.grounded() && this.mode !== 'zoomies') {
       const [lo, hi] = this.bounds();
@@ -1351,6 +1753,7 @@ export class PetSim {
       sy: this.sy,
       mood: this.mood,
       fx: this.fx || (this.mode === 'box' ? 'box:' + (this.toyId ?? '') : ''),
+      mode: this.mode,
       t: Date.now(),
     };
   }

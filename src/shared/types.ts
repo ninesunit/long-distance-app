@@ -103,6 +103,22 @@ export interface PetData {
   xp: number;
   needs: Needs;
   born: number;
+  /** Inner drives (0-100) that pick what the cat feels like doing. */
+  drives?: Drives;
+  /** What the cat has learned from how it is treated. */
+  habits?: Habits;
+}
+
+export interface Drives {
+  play: number;
+  affection: number;
+  curiosity: number;
+}
+
+export interface Habits {
+  foods: Partial<Record<string, number>>; // times eaten, by kind
+  throws: number; // times thrown hard
+  pets: number; // pets and strokes
 }
 
 export type ToyKind =
@@ -218,6 +234,7 @@ export interface PetSnap {
   sy: number;
   mood: string; // emote id shown above the cat or ''
   fx?: string; // transient effect id
+  mode?: string; // what the cat is doing (drives small idle animations)
   t: number; // sender time
 }
 
