@@ -113,8 +113,9 @@ export function registerIpc(core: Core) {
     if (r.moved > 3) saveDock();
     return r;
   });
-  ipcMain.handle('win:dock-mini', (_e, on: boolean) => {
-    const r = setDockMini(!!on);
+  ipcMain.handle('win:dock-mini', (_e, on: boolean, anchor?: { x: number; y: number }) => {
+    const a = anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y) ? { x: Number(anchor.x), y: Number(anchor.y) } : null;
+    const r = setDockMini(!!on, a);
     saveDock();
     return r;
   });

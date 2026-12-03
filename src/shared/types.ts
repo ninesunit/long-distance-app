@@ -154,6 +154,10 @@ export interface PetData {
   condition?: Condition;
   /** Set when someone gives it a bath (from either computer). */
   bathAt?: number;
+  bathBy?: string;
+  /** Care points per person (deviceId), fading over a few weeks: the higher one is its favourite. */
+  bond?: Record<string, number>;
+  bondAt?: number;
 }
 
 export interface Condition {

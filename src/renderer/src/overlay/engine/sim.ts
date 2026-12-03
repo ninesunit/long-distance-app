@@ -116,6 +116,8 @@ export interface SimEnv {
   weather?: () => 'cold' | 'rain' | 'hot' | null;
   /** The other person's status flag (the one this cat is keeping company for). */
   flag?: () => string | null;
+  /** How keen it is to wander off to the other screen (its favourite person matters). */
+  visitBias?: () => number;
 }
 
 export interface Drives {
@@ -425,6 +427,8 @@ export class PetSim {
   /** Head off the screen edge (towards the partner's screen). */
   leave(dir?: 1 | -1, run = false) {
     if (this.gone) return;
+    // already hopping down on the way out: let the hop finish
+    if (this.plan?.mode === 'leave' && this.mode === 'jump') return;
     const W = this.env.width();
     this.leaveDir = dir ?? (this.x > W / 2 ? 1 : -1);
     this.toyId = null;
@@ -789,7 +793,7 @@ export class PetSim {
       // the midnight crazies
       if (midnight && n.energy > 40 && !calmFlag) options.push([10, () => this.startZoomies()]);
       // Every so often, go and see the other person.
-      if (this.env.canVisit?.() && Date.now() - this.arrivedAt > 6 * 60_000 && idle < 120) options.push([1.4, () => this.leave(undefined, false)]);
+      if (this.env.canVisit?.() && Date.now() - this.arrivedAt > 6 * 60_000 && idle < 120) options.push([1.4 * (this.env.visitBias?.() ?? 1), () => this.leave(undefined, false)]);
       // Keep you company: wander over to where the mouse is resting.
       if (cur && cur.still > 3 && cur.h < 220 * S && Math.abs(cur.x - this.x) > 160 * S) {
         options.push([8 * (0.5 + D.affection / 60) * (this.clingy ? 1.5 : 1), () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.8, { mode: 'sit', dur: rnd(5, 10) })]);

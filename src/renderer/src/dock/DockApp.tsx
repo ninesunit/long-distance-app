@@ -53,8 +53,8 @@ export default function DockApp() {
   const [walkieTx, setWalkieTx] = useState(false);
   const [walkieRx, setWalkieRx] = useState(false);
   const [partnerTalking, setPartnerTalking] = useState(false);
-  const [menu, setMenuRaw] = useState<null | 'heart' | 'flag' | 'focus'>(null);
-  const setMenu = (v: boolean | ((m: boolean) => boolean), which: 'heart' | 'flag' | 'focus' = 'heart') => {
+  const [menu, setMenuRaw] = useState<null | 'heart' | 'flag' | 'focus' | 'pages'>(null);
+  const setMenu = (v: boolean | ((m: boolean) => boolean), which: 'heart' | 'flag' | 'focus' | 'pages' = 'heart') => {
     setMenuRaw((cur) => {
       const open = typeof v === 'function' ? v(cur === which) : v;
       return open ? which : cur === which || !open ? null : cur;
@@ -120,12 +120,16 @@ export default function DockApp() {
   // ---- collapse to a small floating icon, and grow back out of it ---------------------
   const collapse = () => {
     if (closing) return;
-    setTOrigin(vertical ? '60% 50%' : '50% 60%');
+    // fold into the button that was pressed, and leave the icon right there
+    const btn = barRef.current?.querySelector('.dock-collapse')?.getBoundingClientRect();
+    const bar = barRef.current?.getBoundingClientRect();
+    const anchor = btn ? { x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) } : undefined;
+    setTOrigin(btn && bar ? `${anchor!.x - bar.left}px ${anchor!.y - bar.top}px` : vertical ? '60% 50%' : '50% 60%');
     setClosing(true);
     setMenu(false);
     play('close');
     window.setTimeout(async () => {
-      await ld.dockMini(true);
+      await ld.dockMini(true, anchor);
       setMini(true);
       setClosing(false);
       setOrigin(null);
@@ -336,7 +340,7 @@ export default function DockApp() {
           )}
         </motion.button>
         <AnimatePresence initial={false}>
-          {connected && catHome?.data.home && catHome.data.home === id?.partnerId && (
+          {connected && id?.partnerId && (catHome?.data.home ?? (id.deviceId < id.partnerId ? id.deviceId : id.partnerId)) === id.partnerId && (
             <motion.button
               key="call"
               className="dock-call"
@@ -366,9 +370,70 @@ export default function DockApp() {
               </span>
             </motion.button>
           )}
+          {connected && id?.partnerId && (catHome?.data.home ?? (id.deviceId < id.partnerId ? id.deviceId : id.partnerId)) === id.deviceId && (
+            <motion.button
+              key="send"
+              className="dock-call send"
+              initial={{ opacity: 0, width: 0, scale: 0.6 }}
+              animate={{ opacity: 1, width: 'auto', scale: 1 }}
+              exit={{ opacity: 0, width: 0, scale: 0.6 }}
+              whileHover={{ y: -3 }}
+              whileTap={{ scale: 0.92 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+              title={`${petRec?.data.name ?? 'The cat'} is with you. Send it to ${partnerName}.`}
+              onClick={() => {
+                bus({ t: 'cat-deliver' });
+                play('whoosh');
+                setCalling((n) => n + 1);
+              }}
+            >
+              <motion.img key={calling} className="px" src={iconPath('cat')} animate={calling ? { x: [0, 8, 0] } : {}} transition={{ duration: 0.5 }} />
+              <span className="dock-call-text">
+                <b>Send</b>
+                <i>to {partnerName}</i>
+              </span>
+            </motion.button>
+          )}
         </AnimatePresence>
         <div className="dock-sep" />
-        {(presence === 'solo' ? NAV.filter((n) => n.id !== 'letters' && n.id !== 'daily') : NAV).map((n) => (
+        {vertical && (
+          <div className="dock-heart-wrap">
+            <motion.button
+              className={`dock-pages ${menu === 'pages' ? 'on' : ''}`}
+              onClick={() => setMenu((v) => !v, 'pages')}
+              whileHover={{ scale: 1.1 }}
+              whileTap={{ scale: 0.9 }}
+              title="Pages"
+            >
+              <svg className="dock-svg" viewBox="0 0 12 12" shapeRendering="crispEdges">
+                <path fill="#2a1438" d="M1 1h4v4H1zM7 1h4v4H7zM1 7h4v4H1zM7 7h4v4H7z" />
+                <path fill="#cfc6e2" d="M2 2h2v2H2zM8 2h2v2H8zM2 8h2v2H2z" />
+                <path fill="#f27c9a" d="M8 8h2v2H8z" />
+              </svg>
+              {unread > 0 && <span className="dock-badge">{unread}</span>}
+            </motion.button>
+            <AnimatePresence>
+              {menu === 'pages' && (
+                <motion.div className="dock-menu dock-pages-grid" data-hit initial={{ opacity: 0, x: 10, scale: 0.92 }} animate={{ opacity: 1, x: 0, scale: 1 }} exit={{ opacity: 0, x: 8, scale: 0.94 }} transition={{ type: 'spring', stiffness: 500, damping: 30 }}>
+                  {[...(presence === 'solo' ? NAV.filter((n) => n.id !== 'letters' && n.id !== 'daily') : NAV), { id: 'settings' as HubPage, icon: 'settings', label: 'Settings' }].map((n) => (
+                    <button
+                      key={n.id}
+                      onClick={() => {
+                        setMenuRaw(null);
+                        bus({ t: 'open', page: n.id });
+                      }}
+                    >
+                      <img className="px" src={iconPath(n.icon)} />
+                      <span>{n.label.replace(' together', '').replace('Daily question', 'Daily')}</span>
+                      {n.id === 'letters' && unread > 0 && <i className="dock-badge">{unread}</i>}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+        {!vertical && (presence === 'solo' ? NAV.filter((n) => n.id !== 'letters' && n.id !== 'daily') : NAV).map((n) => (
           <DockIcon
             key={n.id}
             mouseX={mouseX}
@@ -567,8 +632,8 @@ export default function DockApp() {
           <img className="px" src={iconPath('laser')} />
         </motion.button>
 
-        <div className="dock-sep" />
-        <DockIcon mouseX={mouseX} vertical={vertical} icon="settings" label="Settings" onClick={() => bus({ t: 'open', page: 'settings' })} />
+        {!vertical && <div className="dock-sep" />}
+        {!vertical && <DockIcon mouseX={mouseX} vertical={vertical} icon="settings" label="Settings" onClick={() => bus({ t: 'open', page: 'settings' })} />}
         <motion.button className="dock-collapse" onClick={collapse} whileHover={{ scale: 1.12 }} whileTap={{ scale: 0.88 }} title="Shrink the dock to a small icon">
           <svg viewBox="0 0 12 12">
             <path d="M3 4.5l3 3 3-3" />
@@ -679,13 +744,16 @@ function MiniDock(props: { unread: number; presence: string; talking: boolean; p
       }}
     >
       <motion.span className="dock-mini-ring" key={props.pulse} initial={{ scale: 0.8, opacity: props.pulse ? 0.9 : 0 }} animate={{ scale: 1.6, opacity: 0 }} transition={{ duration: 0.9 }} />
-      <motion.img
-        className="px dock-mini-icon"
-        src="./icons/app.png"
-        draggable={false}
-        animate={{ y: [0, -2, 0] }}
-        transition={{ repeat: Infinity, duration: 2.6, ease: 'easeInOut' }}
-      />
+      <motion.svg
+        className="dock-mini-icon"
+        viewBox="0 0 9 8"
+        shapeRendering="crispEdges"
+        animate={{ scale: [1, 1.1, 1, 1.06, 1] }}
+        transition={{ repeat: Infinity, duration: 2.4, times: [0, 0.12, 0.24, 0.34, 0.5], ease: 'easeInOut' }}
+      >
+        <path fill="currentColor" d="M1 0h2v1h1v1h1V1h1V0h2v1h1v3H8v1H7v1H6v1H5v1H4V7H3V6H2V5H1V4H0V1h1z" />
+        <path fill="#fff" fillOpacity=".7" d="M1 1h1v1H1z" />
+      </motion.svg>
       {props.presence !== 'solo' && <span className={`dock-mini-dot ${props.presence === 'on' ? 'on' : ''}`} />}
       <AnimatePresence>
         {props.unread > 0 && (

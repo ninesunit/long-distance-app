@@ -100,7 +100,7 @@ if (!(window as any).ld) {
     dockInteractive: () => {},
     dockDragStart: () => {},
     dockDragEnd: async () => ({ moved: 0, x: 0, y: 0 }),
-    dockMini: async (on: boolean) => ({ mini: on, ix: innerWidth / 2, iy: innerHeight - 40 }),
+    dockMini: async (on: boolean, anchor?: { x: number; y: number }) => ({ mini: on, ix: anchor?.x ?? innerWidth / 2, iy: anchor?.y ?? innerHeight - 40 }),
     dockState: async () => ({ mini: false, vertical: false }),
     onDockLayout: () => () => {},
     desk: async () => ({ ledges: [], idle: 0, t: Date.now() }),

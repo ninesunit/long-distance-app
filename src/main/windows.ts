@@ -29,14 +29,17 @@ let dock: BrowserWindow | null = null;
 let hub: BrowserWindow | null = null;
 let pendingPage: { page: HubPage; arg?: any } | null = null;
 
-export const DOCK_W = 860;
+export const DOCK_W = 1180; // wide enough for the paired bar; it is see-through and click-through
+const DOCK_W_OLD = 860; // saved x positions are for a window this wide, so the bar centre stays put
 export const DOCK_H = 150; // the bar's frame as positions were saved before 1.5
 const DOCK_TALL = 360; // the real window: taller, so menus above the bar fit
 const VDOCK_W = 380;
-const VDOCK_H = 900;
+const VDOCK_H = 620;
 let dockVertical = false;
 export const MINI = 84;
 let dockMini = false;
+// where the fold button sits inside the full dock window: the icon goes there
+let miniAnchor: { x: number; y: number } | null = null;
 let hideTimer: NodeJS.Timeout | null = null;
 
 /** Window/taskbar icon (the exe icon is set by the installer; this covers dev and the taskbar). */
@@ -164,7 +167,8 @@ function fullBounds(pos: DockPos) {
     });
   // saved y is the top of the old 150 px frame; keep the bar's bottom edge there
   const y = pos.y ?? Math.round(wa.y + wa.height - DOCK_H - 6);
-  return onScreen({ x: pos.x ?? Math.round(wa.x + wa.width / 2 - DOCK_W / 2), y: y + DOCK_H - DOCK_TALL, width: DOCK_W, height: DOCK_TALL });
+  const x = pos.x != null ? pos.x - (DOCK_W - DOCK_W_OLD) / 2 : Math.round(wa.x + wa.width / 2 - DOCK_W / 2);
+  return onScreen({ x, y: y + DOCK_H - DOCK_TALL, width: DOCK_W, height: DOCK_TALL });
 }
 
 /** Where the centre of the bar sits inside the full window. */
@@ -174,7 +178,7 @@ function barCentre(w: number, h: number) {
 
 /** Position to save for the full dock (in the same terms fullBounds reads). */
 export function dockSavePos(b: { x: number; y: number }): Partial<DockPos> {
-  return dockVertical ? { vx: b.x, vy: b.y } : { x: b.x, y: b.y - DOCK_H + DOCK_TALL };
+  return dockVertical ? { vx: b.x, vy: b.y } : { x: b.x + (DOCK_W - DOCK_W_OLD) / 2, y: b.y - DOCK_H + DOCK_TALL };
 }
 
 export function isDockVertical() {
@@ -185,6 +189,7 @@ export function isDockVertical() {
 export function setDockVertical(on: boolean, pos: DockPos) {
   if (on === dockVertical) return;
   dockVertical = on;
+  miniAnchor = null;
   if (dock && !dock.isDestroyed()) {
     if (!dockMini) dock.setBounds(fullBounds(pos));
     dock.webContents.send('dock:layout', on);
@@ -234,26 +239,28 @@ export function isDockMini() {
 
 /**
  * Switch the dock between the full bar and the small floating icon. The icon
- * sits where the bar's centre was (and the bar grows out of the icon), so the
- * renderer can animate between them without a visible jump. Returns where the
- * icon's centre is inside the new window.
+ * sits where the fold button was pressed (and the bar grows back out of the
+ * icon, with that button under it), so the renderer can animate between them
+ * without a visible jump. Returns where the icon's centre is inside the new
+ * window.
  */
-export function setDockMini(on: boolean): { mini: boolean; ix: number; iy: number } {
+export function setDockMini(on: boolean, anchor?: { x: number; y: number } | null): { mini: boolean; ix: number; iy: number } {
   const d = dock;
   if (!d || d.isDestroyed()) return { mini: on, ix: 0, iy: 0 };
   const b = d.getBounds();
   const W = dockVertical ? VDOCK_W : DOCK_W;
   const H = dockVertical ? Math.min(VDOCK_H, screen.getDisplayMatching(b).workArea.height) : DOCK_TALL;
-  const bc = barCentre(W, H);
-  const cx = on ? b.x + bc.x : b.x + b.width / 2;
-  const cy = on ? b.y + bc.y : b.y + b.height / 2;
+  if (on && anchor && anchor.x >= 0 && anchor.y >= 0 && anchor.x <= W && anchor.y <= H) miniAnchor = { x: anchor.x, y: anchor.y };
+  const a = miniAnchor && miniAnchor.x <= W && miniAnchor.y <= H ? miniAnchor : barCentre(W, H);
+  const cx = on ? b.x + a.x : b.x + b.width / 2;
+  const cy = on ? b.y + a.y : b.y + b.height / 2;
   dockMini = on;
   if (on) {
     const nb = onScreen({ x: Math.round(cx - MINI / 2), y: Math.round(cy - MINI / 2), width: MINI, height: MINI });
     d.setBounds(nb);
     return { mini: true, ix: MINI / 2, iy: MINI / 2 };
   }
-  const nb = onScreen({ x: Math.round(cx - bc.x), y: Math.round(cy - bc.y), width: W, height: H });
+  const nb = onScreen({ x: Math.round(cx - a.x), y: Math.round(cy - a.y), width: W, height: H });
   d.setBounds(nb);
   return { mini: false, ix: cx - nb.x, iy: cy - nb.y };
 }

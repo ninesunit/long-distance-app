@@ -83,3 +83,14 @@ export function wxFeel(w: Weather | null | undefined): 'cold' | 'rain' | 'hot' |
   if (w.temp >= 29) return 'hot';
   return null;
 }
+
+/** The cat's favourite of the two, once one has a clear lead (55% or more). */
+export function favouriteOf(bond: Record<string, number> | undefined, me: string, partner: string | null): string | null {
+  if (!bond || !partner) return null;
+  const a = bond[me] ?? 0;
+  const b = bond[partner] ?? 0;
+  if (a + b < 10) return null;
+  if (a / (a + b) >= 0.55) return me;
+  if (b / (a + b) >= 0.55) return partner;
+  return null;
+}

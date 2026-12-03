@@ -1657,3 +1657,61 @@ kbd.recording {
   color: var(--muted);
   font-weight: 700;
 }
+.bond {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 2px solid var(--ink-12);
+  background: var(--panel-2);
+}
+.bond-names {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+}
+.bond-names b {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--muted);
+}
+.bond-names span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.bond-names span.fav {
+  color: var(--rose-d);
+}
+.bond-names img {
+  height: 14px;
+}
+.bond-track {
+  position: relative;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: #9fd2f5;
+  overflow: visible;
+}
+.bond-me {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px 0 0 999px;
+  background: #f27c9a;
+}
+.bond-knot {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  translate: -50% -50%;
+  border-radius: 4px;
+  background: var(--butter);
+  border: 2px solid var(--ink);
+}

@@ -381,39 +381,44 @@
 }
 .dock-mini {
   position: relative;
-  width: 64px;
-  height: 64px;
-  border-radius: 22px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
-  background: linear-gradient(160deg, #fff6fb, #f1e6ff);
+  color: #ff6f9c;
+  background: #fffafc;
   border: 2px solid var(--ink);
-  box-shadow: 0 4px 0 var(--ink), 0 12px 24px -10px rgba(42, 20, 56, 0.5);
+  box-shadow: 0 3px 0 var(--ink), 0 10px 18px -8px rgba(42, 20, 56, 0.5);
   cursor: grab;
   touch-action: none;
 }
 .dock-mini:active {
   cursor: grabbing;
 }
+.dock-mini.on {
+  color: #ff4f86;
+}
 .dock-mini-icon {
-  width: 46px;
-  height: 46px;
+  width: 20px;
+  height: 18px;
   pointer-events: none;
   user-select: none;
+  overflow: visible;
 }
 .dock-mini-ring {
   position: absolute;
   inset: -2px;
-  border-radius: 22px;
+  border-radius: 50%;
   border: 3px solid #ff7aa8;
   pointer-events: none;
 }
 .dock-mini-dot {
   position: absolute;
-  left: 4px;
-  bottom: 4px;
-  width: 11px;
-  height: 11px;
+  right: -1px;
+  bottom: -1px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: #b9b0c4;
   border: 2px solid var(--ink);
@@ -422,8 +427,8 @@
   background: #4cc38a;
 }
 .dock-mini .dock-badge {
-  top: -6px;
-  right: -6px;
+  top: -8px;
+  right: -8px;
 }
 .dock-waves.mini {
   position: absolute;
@@ -555,7 +560,7 @@
   color: var(--rose-d);
 }
 
-/* ---- vertical dock: a bar on the right side of the screen ---- */
+/* ---- vertical dock: a slim bar on the side of the screen ---- */
 .dock-root.vertical {
   flex-direction: row-reverse;
   align-items: center;
@@ -565,66 +570,106 @@
 .vertical .dock-bar {
   flex-direction: column;
   height: auto;
-  width: 64px;
-  padding: 6px 0 10px;
+  width: 50px;
+  gap: 2px;
+  padding: 4px 0 6px;
+  border-radius: 18px;
 }
 .vertical .dock-grip {
-  width: 40px;
-  height: 14px;
+  width: 30px;
+  height: 12px;
   grid-auto-flow: column;
 }
 .vertical .dock-sep {
-  width: 30px;
+  width: 24px;
   height: 2px;
-  margin: 4px 0;
+  margin: 3px 0;
 }
 .vertical .dock-partner {
-  flex-direction: column;
-  gap: 2px;
-  height: auto;
-  width: 52px;
-  padding: 6px 4px;
+  position: relative;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 12px;
+}
+.vertical .dock-partner .dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
 }
 .vertical .dock-partner-name {
-  max-width: 44px;
-  font-size: 12px;
+  max-width: 32px;
+  font-size: 11px;
 }
-.vertical .dock-partner-status {
-  max-width: 46px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 9px;
-}
+.vertical .dock-partner-status,
 .vertical .dock-call-text,
 .vertical .dock-flag-label {
   display: none;
 }
-.vertical .dock-flag,
-.vertical .dock-focus {
+.vertical .dock-call {
+  width: 38px !important;
+  height: 38px;
+  margin: 0;
   padding: 0;
-  width: 46px;
+  justify-content: center;
+  border-radius: 12px;
+}
+.vertical .dock-call img {
+  width: 24px;
+  height: 24px;
+}
+.vertical .dock-icon,
+.vertical .dock-walkie,
+.vertical .dock-laser,
+.vertical .dock-flag,
+.vertical .dock-focus,
+.vertical .dock-pages {
+  width: 38px;
+  min-width: 0;
+  height: 38px;
+  padding: 0;
+  border-radius: 12px;
+}
+.vertical .dock-heart {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+}
+.vertical .dock-heart img {
+  width: 22px;
+}
+.vertical .dock-walkie img,
+.vertical .dock-laser img,
+.vertical .dock-icon img {
+  width: 24px;
+}
+.vertical .dock-svg {
+  width: 20px;
+  height: 20px;
 }
 .vertical .dock-focus.on {
   flex-direction: column;
   height: auto;
-  padding: 4px 0;
+  padding: 4px 0 3px;
   gap: 0;
 }
 .vertical .dock-focus-time {
   min-width: 0;
-  font-size: 12px;
+  font-size: 11px;
 }
-.vertical .dock-icon,
-.vertical .dock-heart,
-.vertical .dock-walkie,
-.vertical .dock-laser {
-  transform-origin: 100% 50%;
+.vertical .dock-heart-ring {
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
 }
 .vertical .dock-tip {
   bottom: auto;
   left: auto;
   top: 50%;
-  right: calc(100% + 14px);
+  right: calc(100% + 12px);
   translate: 0 -50%;
 }
 .vertical .dock-tip::after {
@@ -638,8 +683,13 @@
   bottom: auto;
   left: auto;
   top: 50%;
-  right: calc(100% + 14px);
+  right: calc(100% + 12px);
   translate: 0 -50%;
+}
+.vertical .dock-collapse {
+  margin: 2px 0 0;
+  width: 24px;
+  height: 22px;
 }
 .vertical .dock-collapse svg {
   rotate: -90deg;
@@ -647,11 +697,43 @@
 .vertical .dock-talk {
   bottom: auto;
   top: 50%;
-  right: 86px;
+  right: 70px;
   translate: 0 -50%;
   max-width: 260px;
 }
-.vertical .dock-icon.active::after {
-  bottom: auto;
-  right: -3px;
+.dock-pages {
+  position: relative;
+  border: none;
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+.dock-pages:hover,
+.dock-pages.on {
+  background: var(--ink-06);
+}
+.dock-pages-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, 76px);
+  gap: 4px;
+  min-width: 0 !important;
+}
+.dock-pages-grid button {
+  position: relative;
+  flex-direction: column;
+  gap: 4px !important;
+  padding: 8px 4px 6px !important;
+  font-size: 11px;
+  text-align: center !important;
+  justify-content: center;
+}
+.dock-pages-grid img {
+  width: 26px !important;
+}
+.dock-pages-grid .dock-badge {
+  top: 2px;
+  right: 6px;
+}
+.dock-call.send {
+  background: var(--lav-2, #e6defa);
 }

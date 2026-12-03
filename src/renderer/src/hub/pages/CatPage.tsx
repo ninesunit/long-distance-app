@@ -8,6 +8,7 @@ import { Bar, CatPreview, Icon, PageHeader, Segmented, rise, stagger } from '../
 import { ago } from '../../lib/time';
 import { BREEDS, breedById } from '../../lib/coat';
 import { trinketById, trinketUrl } from '../../lib/trinkets';
+import { favouriteOf } from '../../lib/couple';
 import type { Gift, HubPage, PetData, Toy } from '@shared/types';
 
 const CATS: { id: ToyCategory; label: string }[] = [
@@ -46,7 +47,7 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
   const coat = cond.dirt >= 70 ? 'Filthy' : cond.dirt >= 35 ? 'Dusty' : 'Clean';
   const [bathing, setBathing] = useState(false);
   const bath = () => {
-    ld.patch('pet', 'main', { bathAt: Date.now() }, DEFAULT_PET);
+    ld.patch('pet', 'main', { bathAt: Date.now(), bathBy: ident?.deviceId }, DEFAULT_PET);
     play('splash');
     setBathing(true);
     setTimeout(() => setBathing(false), 2400);
@@ -108,6 +109,7 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
               <span className="chip lav">{mood.label}</span>
               <span className="chip">born {ago(pet.born, now)}</span>
             </div>
+            {ident?.partnerId && <BondBar bond={pet.bond} me={ident.deviceId} partner={ident.partnerId} partnerName={ident.partnerName ?? 'Partner'} catName={pet.name} />}
             <div className="lvl">
               <div className="lvl-badge">
                 <span>LV</span>
@@ -326,5 +328,31 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
         </div>
       </motion.section>
     </motion.div>
+  );
+}
+
+/** Tug of war for the cat's heart: who has been looking after it more lately. */
+function BondBar({ bond, me, partner, partnerName, catName }: { bond?: Record<string, number>; me: string; partner: string; partnerName: string; catName: string }) {
+  const a = bond?.[me] ?? 0;
+  const b = bond?.[partner] ?? 0;
+  const share = a + b > 0 ? a / (a + b) : 0.5;
+  const fav = favouriteOf(bond, me, partner);
+  return (
+    <div className="bond" title="Feeding, petting, baths, playing and taps all count. Points fade over a couple of weeks.">
+      <div className="bond-names">
+        <span className={fav === me ? 'fav' : ''}>
+          {fav === me && <img className="px" src={accPath('crown')} />}You
+        </span>
+        <b>{fav ? `${catName}'s favourite` : a + b < 10 ? 'Who will it love more?' : 'Neck and neck'}</b>
+        <span className={fav === partner ? 'fav' : ''}>
+          {partnerName}
+          {fav === partner && <img className="px" src={accPath('crown')} />}
+        </span>
+      </div>
+      <div className="bond-track">
+        <motion.i className="bond-me" initial={false} animate={{ width: `${share * 100}%` }} transition={{ type: 'spring', stiffness: 80, damping: 16 }} />
+        <motion.span className="bond-knot" initial={false} animate={{ left: `${share * 100}%` }} transition={{ type: 'spring', stiffness: 80, damping: 16 }} />
+      </div>
+    </div>
   );
 }

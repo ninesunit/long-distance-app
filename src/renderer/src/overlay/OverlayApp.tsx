@@ -108,6 +108,13 @@ export default function OverlayApp() {
         }
         if (ev === 'busy') toast({ title: `${cat} needs a breather`, body: 'It has been called back and forth too often.', icon: 'cat' });
       },
+      favourite: (who) => {
+        const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+        const mine = who === getIdentity()?.deviceId;
+        const name = getIdentity()?.partnerName || 'your partner';
+        play(mine ? 'levelUp' : 'notify');
+        toast({ title: mine ? `You are ${cat}'s favourite now` : `${cat}'s favourite is ${name} now`, body: mine ? 'All that care paid off. Keep it up, it fades if you stop.' : 'Feed, pet and play with it to win it back.', icon: 'heart', page: 'cat' });
+      },
       foundGift: (item, x) => {
         setFound({ item, x, key: Date.now() });
         play('sparkle');
@@ -383,6 +390,7 @@ export default function OverlayApp() {
     if (m.t === 'cat-deliver') e.deliver();
     if (m.t === 'tap-local') {
       e.applyTap(m.kind);
+      e.credit(getIdentity()?.deviceId, 1);
       localStorage.setItem('ld-last-tap', String(Date.now()));
     }
     if (m.t === 'hold-local') {

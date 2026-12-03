@@ -9,6 +9,7 @@
 import type { CatHome, Condition, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
 import { applyLooks } from '../../lib/looks';
 import { randomTrinket } from '../../lib/trinkets';
+import { favouriteOf } from '../../lib/couple';
 import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor } from '../../lib/sprites';
 import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
@@ -54,6 +55,8 @@ export interface EngineCallbacks {
   catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy', secs?: number) => void;
   /** The cat found a trinket and dropped it at x. */
   foundGift?: (item: string, x: number) => void;
+  /** Its favourite person changed (deviceId). */
+  favourite?: (who: string) => void;
   /** A nudge happened (for a toast). */
   nudged?: (kind: 'break' | 'letter' | 'arrive') => void;
 }
@@ -110,6 +113,7 @@ export class OverlayEngine {
   private lastTrinket = localStorage.getItem('ld-gift-last') ?? undefined;
   private activeSince = Date.now();
   private lastBreak = 0;
+  private lastConnectedAt = Date.now();
   myHold = false;
   partnerHold = false;
   private togetherT = 0;
@@ -159,7 +163,11 @@ export class OverlayEngine {
       needs: () => this.needs,
       musicOn: () => this.musicOn,
       sound: (id) => this.sound(id),
-      consumeToy: (id) => this.removeToy(id, true),
+      consumeToy: (id) => {
+        const t = this.toys.get(id);
+        if (t) this.credit(t.rec.by, ['sushi', 'fish', 'cupcake', 'milk'].includes(t.kind) ? 4 : 2);
+        this.removeToy(id, true);
+      },
       moveToy: (id, x, final) => this.moveToy(id, x, final),
       feed: (d, xp) => this.feed(d, xp),
       setSleeping: (on) => (this.sleeping = on),
@@ -171,6 +179,10 @@ export class OverlayEngine {
       focus: () => this.focus,
       weather: () => this.weather,
       flag: () => this.partnerFlag,
+      visitBias: () => {
+        const f = this.favourite();
+        return f === this.me ? 0.4 : f && f === this.partnerId ? 2.5 : 1;
+      },
     });
     this.resize();
     this.raf = requestAnimationFrame(this.tick);
@@ -296,6 +308,11 @@ export class OverlayEngine {
       if (rec.data.drives) this.sim.drives = { ...rec.data.drives };
       if (rec.data.habits) this.habits = { foods: { ...rec.data.habits.foods }, throws: rec.data.habits.throws ?? 0, pets: rec.data.habits.pets ?? 0 };
       if (rec.data.condition) this.cond = { ...rec.data.condition };
+      if (rec.data.bond) {
+        this.bond = { ...rec.data.bond };
+        this.bondAt = rec.data.bondAt ?? Date.now();
+      }
+      if (this.lastFav === undefined) this.lastFav = this.favourite();
     }
     // a bath from either computer: whoever has the cat does the washing
     const bathAt = rec.data.bathAt ?? 0;
@@ -305,6 +322,7 @@ export class OverlayEngine {
       if (this.hasCat) {
         // mid-jump or up on a window: it gets its bath once it is down
         this.bathPending = this.catVisible;
+        this.credit(rec.data.bathBy, 6);
         this.cond.dirt = 0;
         this.dirtyNeeds++;
       }
@@ -424,15 +442,51 @@ export class OverlayEngine {
     const d = this.sim.drives;
     const drives = { play: Math.round(d.play), affection: Math.round(d.affection), curiosity: Math.round(d.curiosity) };
     const condition = { weight: Math.round(this.cond.weight * 10) / 10, dirt: Math.round(this.cond.dirt * 10) / 10 };
-    ld.patch('pet', 'main', { needs, xp: this.pet.xp, drives, habits: this.habits, condition }, DEFAULT_PET);
+    this.decayBond();
+    ld.patch('pet', 'main', { needs, xp: this.pet.xp, drives, habits: this.habits, condition, bond: this.bond, bondAt: this.bondAt }, DEFAULT_PET);
   }
 
   private learn(kind: 'food' | 'throw' | 'pet', arg?: string) {
     const h = this.habits;
     if (kind === 'food' && arg) h.foods[arg] = (h.foods[arg] ?? 0) + 1;
     if (kind === 'throw') h.throws++;
-    if (kind === 'pet') h.pets++;
+    if (kind === 'pet') {
+      h.pets++;
+      this.credit(this.me, 2);
+    }
     this.dirtyNeeds++;
+  }
+
+  // ---------------------------------------------------------------------------
+  // favourite person: care points that fade, whoever has more is its favourite
+  // ---------------------------------------------------------------------------
+
+  bond: Record<string, number> = {};
+  private bondAt = Date.now();
+  private lastFav: string | null | undefined = undefined;
+
+  private decayBond() {
+    const days = (Date.now() - this.bondAt) / 86_400_000;
+    if (days < 0.01) return;
+    const k = Math.pow(0.5, days / 10); // half-life of ten days: keep caring to stay on top
+    for (const id of Object.keys(this.bond)) this.bond[id] = Math.round(this.bond[id] * k * 10) / 10;
+    this.bondAt = Date.now();
+  }
+
+  /** Who it likes best right now, once there is a clear lead. */
+  favourite(): string | null {
+    return favouriteOf(this.bond, this.me, this.partnerId);
+  }
+
+  /** Only the computer with the cat keeps the score (it persists the pet). */
+  credit(who: string | undefined, pts: number) {
+    if (!who || who === 'cat' || !this.hasCat) return;
+    this.decayBond();
+    this.bond[who] = Math.min(9999, (this.bond[who] ?? 0) + pts);
+    this.dirtyNeeds++;
+    const f = this.favourite();
+    if (this.lastFav !== undefined && f && f !== this.lastFav) this.cb.favourite?.(f);
+    this.lastFav = f;
   }
 
   private spawnToyAt(kind: ToyKind, x: number): string {
@@ -512,6 +566,7 @@ export class OverlayEngine {
         } else this.remoteLaser = null;
         break;
       case 'tap':
+        this.credit(m.by, 1);
         this.applyTap(m.kind);
         break;
       case 'hold':
@@ -812,6 +867,15 @@ export class OverlayEngine {
     this.last = now;
     // A partner who vanished mid-hug must not leave it stuck.
     if (!this.connected) this.partnerHold = false;
+
+    // The partner has been offline for a minute: the cat is ours now, so it
+    // stays here when they come back instead of walking straight off.
+    if (this.connected) this.lastConnectedAt = Date.now();
+    else if (this.partnerId && this.catHome && this.catHome.home !== this.me && this.catVisible && !this.sim.gone && Date.now() - this.lastConnectedAt > 60_000) {
+      const rec: CatHome = { home: this.me, from: this.catHome.from, at: Date.now(), by: this.me };
+      this.catHome = rec;
+      ld.put('couple', 'cat', rec);
+    }
 
     const want = this.hasCat;
     if (want && (!this.catVisible || this.sim.gone)) {
