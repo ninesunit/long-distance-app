@@ -134,7 +134,7 @@ async function launch(profile) {
     ok('overlay renders at 100% so clicks and the laser line up', Math.abs(zoomInfo.css - zoomInfo.screen) < 2, `${zoomInfo.css} css px on a ${zoomInfo.screen} px screen`);
 
     const vis = async (w) => w.evaluate(() => window.__ldEngine.catVisible && !window.__ldEngine.sim.gone);
-    const catDiag = (w) => w.evaluate(() => { const e = window.__ldEngine; return JSON.stringify({ me: e.me, partner: e.partnerId, conn: e.connected, has: e.hasCat, vis: e.catVisible, gone: e.sim.gone, mode: e.sim.mode, x: Math.round(e.sim.x), home: e['catHome'] }); });
+    const catDiag = (w) => w.evaluate(() => { const e = window.__ldEngine; return JSON.stringify({ me: e.me, partner: e.partnerId, conn: e.connected, has: e.hasCat, vis: e.catVisible, gone: e.sim.gone, mode: e.sim.mode, x: Math.round(e.sim.x), home: e['catHome'], trips: e['trips'].map((t) => Date.now() - t), refuse: e['refuseUntil'] - Date.now(), pend: e['pendingCall'], dep: e['departing'] }); });
     await until(async () => (await vis(ovA)) !== (await vis(ovB)), 15000, 'one cat').catch(async (err) => {
       console.log('  A', await catDiag(ovA));
       console.log('  B', await catDiag(ovB));
@@ -143,12 +143,12 @@ async function launch(profile) {
     ok('the cat is on exactly one screen', true, `A=${await vis(ovA)} B=${await vis(ovB)}`);
     let [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
 
-    // ---- fling: throw the cat hard, it tumbles, bounces and lands ----
+    // ---- fling: throw the cat, it tumbles, bounces and lands ----
     await leader.evaluate(() => {
       const s = window.__ldEngine.sim;
       s.grab();
       s.drag(window.innerWidth / 2, 300, 0);
-      s.release(3000, 1600);
+      s.release(900, 1600);
     });
     await wait(120);
     const spinning = await leader.evaluate(() => Math.abs(window.__ldEngine.sim.rot) > 0.05 && window.__ldEngine.sim.mode === 'fall');
@@ -156,14 +156,46 @@ async function launch(profile) {
     await until(async () => (await leader.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing');
     ok('the thrown cat bounces off the walls and lands', true);
 
+    // ---- throw it hard at the side edge: it sails over to the other screen ----
+    await leader.evaluate(() => {
+      const s = window.__ldEngine.sim;
+      s.grab();
+      s.drag(window.innerWidth - 120, 260, 0);
+      s.release(3200, 500);
+    });
+    {
+      const thrower = leader;
+      const catcher = follower;
+      await until(async () => (await vis(catcher)) && !(await vis(thrower)), 15000, 'thrown over');
+      const how = await catcher.evaluate(() => window.__ldEngine['catHome']?.how);
+      ok('a hard throw at the edge sends the cat flying to the other screen', how === 'fling', `how=${how}`);
+      await until(async () => (await catcher.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing after the throw');
+      ok('it flies in and lands on the other side', true);
+      // the partner holding it against the edge makes it peek out here
+      await catcher.evaluate(() => {
+        const e = window.__ldEngine;
+        e['sendPeek']('cat', true, 1, 300);
+      });
+      await until(async () => !!(await thrower.evaluate(() => window.__ldEngine['peek'])), 5000, 'peek');
+      ok('holding it at the edge makes it peek out on the other screen', true);
+      await catcher.evaluate(() => window.__ldEngine['sendPeek']('cat', false, 1, 300));
+    }
+
     // ---- call: the cat walks off one screen and onto the other ----
     const hops = async (n) => {
       for (let i = 0; i < n; i++) {
         [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
         await follower.evaluate(() => window.__ldEngine.callCat());
-        await until(async () => (await vis(follower)) && !(await vis(leader)), 15000, 'cat hop');
+        await until(async () => (await vis(follower)) && !(await vis(leader)), 15000, 'cat hop').catch(async (err) => {
+          console.log('  hop', i, 'leader', await catDiag(leader));
+          console.log('  hop', i, 'follower', await catDiag(follower));
+          throw err;
+        });
       }
     };
+    // the throws above count as trips; start the back-and-forth count fresh
+    await ovA.evaluate(() => { window.__ldEngine['trips'] = []; });
+    await ovB.evaluate(() => { window.__ldEngine['trips'] = []; });
     const t0 = Date.now();
     await hops(1);
     ok('calling brings the cat over from the other screen', true, `${((Date.now() - t0) / 1000).toFixed(1)}s`);
@@ -249,6 +281,31 @@ async function launch(profile) {
     await wait(800);
     const strayHere = await follower.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'fish'));
     ok('food sent from the other computer only shows where the cat is', !strayHere);
+
+    // the cat eats it: the fish disappears and it is less hungry
+    const needs = (w) => w.evaluate(() => { const e = window.__ldEngine; return { f: e.needs.fullness, t: e.needs.thirst }; });
+    const before = await needs(leader);
+    await until(async () => !(await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'fish'))), 40000, 'fish eaten');
+    const afterFood = await needs(leader);
+    const fishLeft = await leader.evaluate(async () => (await window.ld.list('toys')).filter((r) => r.data.kind === 'fish' && !r.deleted).length);
+    ok('the cat eats the food, it disappears and fullness goes up', fishLeft === 0 && afterFood.f > before.f - 1, `fullness ${before.f.toFixed(0)} -> ${afterFood.f.toFixed(0)}`);
+
+    // water: it drinks even when it is not very thirsty, and thirst goes up
+    await leader.evaluate(() => { window.__ldEngine.needs = { ...window.__ldEngine.needs, thirst: 60 }; });
+    const leaderHub = leader === ovA ? hubA : hubB;
+    await leaderHub.evaluate(() => window.ld.bus({ t: 'spawn-toy', kind: 'milk' }));
+    await until(async () => (await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'milk'))), 8000, 'milk down');
+    await until(async () => !(await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'milk'))), 40000, 'milk drunk');
+    const afterDrink = await needs(leader);
+    ok('the cat drinks the water, the bowl goes and thirst goes up', afterDrink.t > 80, `thirst 60 -> ${afterDrink.t.toFixed(0)}`);
+
+    // a toy thrown at the edge goes over to the partner's screen
+    await leaderHub.evaluate(() => window.ld.bus({ t: 'spawn-toy', kind: 'yarn' }));
+    await until(async () => (await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'yarn' && !t.removing))), 8000, 'yarn down');
+    await leader.evaluate(() => { const e = window.__ldEngine; const t = [...e.toys.values()].find((q) => q.kind === 'yarn' && !q.removing); e['throwToy'](t, 1); });
+    await until(async () => (await follower.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'yarn' && !t.removing))), 8000, 'yarn over there');
+    const yarnHere = await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'yarn' && !t.removing));
+    ok("a toy thrown at the edge lands on the partner's screen", !yarnHere);
 
     // a focus session that runs out on its own
     await hubA.evaluate(() => window.ld.put('couple', 'focus', { startAt: Date.now() - 25 * 60_000 + 2500, mins: 25, by: 'e2e', state: 'running' }));

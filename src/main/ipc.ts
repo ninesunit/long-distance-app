@@ -20,6 +20,10 @@ import {
   setDockVertical,
   setDockMini,
   isDockMini,
+  appDisplay,
+  listDisplays,
+  setAppDisplay,
+  setDockScale,
 } from './windows';
 import { COLLECTIONS, type BusMsg, type Collection, type Prefs } from '../shared/types';
 import { ACL_SNIPPET } from './core/pairing';
@@ -130,9 +134,10 @@ export function registerIpc(core: Core) {
     else if (action === 'maximize') (h.isMaximized() ? h.unmaximize() : h.maximize());
   });
   ipcMain.handle('screen:info', () => screenInfo());
+  ipcMain.handle('screen:list', () => listDisplays());
   ipcMain.handle('screen:cursor', () => {
     const p = screen.getCursorScreenPoint();
-    const b = screen.getPrimaryDisplay().bounds;
+    const b = appDisplay().bounds;
     return { x: p.x - b.x, y: p.y - b.y };
   });
 
@@ -148,6 +153,12 @@ export function registerIpc(core: Core) {
       app.setLoginItemSettings({ openAtLogin: !!prefs.launchAtLogin, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath });
     if ('laserHotkey' in patch || 'walkieHotkey' in patch) applyHotkeys(prefs);
     if (patch.dock) setDockVertical(prefs.dock.edge === 'right', prefs.dock);
+    if ('dockScale' in patch) setDockScale(prefs.dockScale ?? 1, prefs.dock);
+    if ('displayId' in patch) {
+      prefs.dock = setAppDisplay(prefs.displayId ?? null, prefs.dock) as Prefs['dock'];
+      core.settings.data.prefs = prefs;
+      core.settings.save();
+    }
     broadcast('bus', { t: 'prefs', prefs } satisfies BusMsg);
     return prefs;
   });

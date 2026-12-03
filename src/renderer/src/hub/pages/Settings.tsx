@@ -206,6 +206,12 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
             onChange={(v) => setPrefs({ dock: { edge: v } as any })}
           />
         </div>
+        <div className="set-row">
+          <span>Dock size</span>
+          <Slider value={prefs.dockScale ?? 1} min={0.7} max={1.5} step={0.05} onChange={(v) => setPrefs({ dockScale: v })} />
+          <b className="set-val">{Math.round((prefs.dockScale ?? 1) * 100)}%</b>
+        </div>
+        <DisplayPicker current={prefs.displayId ?? null} onPick={(d) => setPrefs({ displayId: d })} />
         {id?.partnerId && (
           <div className="set-row">
             <span>Clock and distance sign on the desktop</span>
@@ -580,5 +586,49 @@ function WhereYouAre({ me, partnerName }: { me: string; partnerName: string | nu
         </div>
       )}
     </motion.section>
+  );
+}
+
+interface DisplayInfo {
+  id: number;
+  label: string;
+  width: number;
+  height: number;
+  primary: boolean;
+  current: boolean;
+  x: number;
+}
+
+/** With more than one monitor: which one the cat and the dock live on. */
+function DisplayPicker({ current, onPick }: { current: number | null; onPick: (id: number | null) => void }) {
+  const [list, setList] = useState<DisplayInfo[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = () => ld.displays?.().then((l: DisplayInfo[]) => live && setList(l ?? []));
+    load();
+    window.addEventListener('focus', load);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', load);
+    };
+  }, [current]);
+  if (list.length < 2) return null;
+  // left to right, as they sit on the desk
+  const sorted = list.slice().sort((a, b) => a.x - b.x);
+  const sel = sorted.find((d) => d.current) ?? sorted.find((d) => d.primary);
+  return (
+    <div className="set-row">
+      <span>Monitor for the cat and dock</span>
+      <Segmented
+        value={String(sel?.id ?? '')}
+        options={sorted.map((d, i) => ({ id: String(d.id), label: `${i + 1}${d.primary ? ' (main)' : ''}`, title: `${d.label}, ${d.width} x ${d.height}` }))}
+        onChange={(v) => {
+          const d = sorted.find((q) => String(q.id) === v);
+          if (!d) return;
+          play('toggleOn');
+          onPick(d.primary ? null : d.id);
+        }}
+      />
+    </div>
   );
 }

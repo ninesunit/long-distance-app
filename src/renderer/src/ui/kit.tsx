@@ -63,13 +63,13 @@ export function Segmented<T extends string>({
   onChange,
 }: {
   value: T;
-  options: { id: T; label: ReactNode }[];
+  options: { id: T; label: ReactNode; title?: string }[];
   onChange: (v: T) => void;
 }) {
   return (
     <div className="seg">
       {options.map((o) => (
-        <button key={o.id} className={o.id === value ? 'on' : ''} onClick={() => onChange(o.id)}>
+        <button key={o.id} className={o.id === value ? 'on' : ''} title={o.title} onClick={() => onChange(o.id)}>
           {o.id === value && <motion.span layoutId={`seg-${options.map((x) => x.id).join('')}`} className="seg-bg" transition={{ type: 'spring', stiffness: 500, damping: 34 }} />}
           <span className="seg-label">{o.label}</span>
         </button>

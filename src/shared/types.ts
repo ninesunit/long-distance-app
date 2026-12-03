@@ -289,6 +289,8 @@ export interface CatHome {
   by: string;
   /** Something it carries over in its mouth: a letter, parcel or file. */
   carry?: { col: 'notes' | 'gifts'; id: string; kind?: MailKind } | null;
+  /** Thrown across: it comes flying in on the other side instead of walking. */
+  how?: 'walk' | 'fling';
 }
 
 export interface PetSnap {
@@ -330,7 +332,9 @@ export type LiveMsg =
   | { t: 'goodnight'; by: string }
   | { t: 'cat-call'; by: string } // "come over here" from the partner without the cat
   | { t: 'cat-refuse'; by: string; secs: number } // the cat is too dizzy to come
-  | { t: 'cat-arrived'; by: string; at: number }; // the partner's screen got the cat (handshake)
+  | { t: 'cat-arrived'; by: string; at: number } // the partner's screen got the cat (handshake)
+  | { t: 'cat-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; pose?: string } // held against the shared edge: it pokes out on their side
+  | { t: 'toy-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; kind: string };
 
 /** Binary live payload kinds (audio / video frames). */
 export type LiveBinKind = 'walkie-pcm' | 'cam-jpeg';
@@ -388,6 +392,10 @@ export interface Prefs {
   camId?: string;
   laserHotkey: string;
   walkieHotkey: string;
+  /** Which monitor the cat and dock live on (null: the main one). */
+  displayId?: number | null;
+  /** Dock size, 0.7 .. 1.5. */
+  dockScale?: number;
 }
 
 export const DEFAULT_PREFS: Prefs = {

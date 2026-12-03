@@ -36,6 +36,27 @@ const DOCK_TALL = 360; // the real window: taller, so menus above the bar fit
 const VDOCK_W = 380;
 const VDOCK_H = 620;
 let dockVertical = false;
+let dockScale = 1;
+/** The display the overlay and dock live on (null: the primary one). */
+let displayId: number | null = null;
+
+/** The display the app lives on: the one picked in settings, else the primary. */
+export function appDisplay(): Electron.Display {
+  const all = screen.getAllDisplays();
+  return (displayId != null && all.find((d) => d.id === displayId)) || screen.getPrimaryDisplay();
+}
+
+export function listDisplays() {
+  const prim = screen.getPrimaryDisplay().id;
+  const cur = appDisplay().id;
+  return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: d.label || `Display ${i + 1}`, width: d.size.width, height: d.size.height, primary: d.id === prim, current: d.id === cur, x: d.bounds.x }));
+}
+
+// the dock window's size at the current scale
+const dW = () => Math.round(DOCK_W * Math.max(1, dockScale));
+const dTall = () => Math.round(DOCK_TALL * Math.max(1, dockScale));
+const vW = () => Math.round(VDOCK_W * Math.max(1, dockScale));
+const vH = () => Math.round(VDOCK_H * Math.max(1, dockScale));
 export const MINI = 84;
 let dockMini = false;
 // where the fold button sits inside the full dock window: the icon goes there
@@ -75,7 +96,7 @@ export function broadcast(channel: string, ...args: any[]) {
 // ---------------------------------------------------------------------------
 
 export function createOverlay(): BrowserWindow {
-  const d = screen.getPrimaryDisplay();
+  const d = appDisplay();
   const { x, y, width, height } = d.bounds;
   const win = new BrowserWindow({
     x,
@@ -117,7 +138,7 @@ export function createOverlay(): BrowserWindow {
 
   const refit = () => {
     if (!overlay || overlay.isDestroyed()) return;
-    const b = screen.getPrimaryDisplay().bounds;
+    const b = appDisplay().bounds;
     overlay.setBounds(b);
     overlay.webContents.send('screen', screenInfo());
   };
@@ -128,7 +149,7 @@ export function createOverlay(): BrowserWindow {
 }
 
 export function screenInfo() {
-  const d = screen.getPrimaryDisplay();
+  const d = appDisplay();
   return {
     bounds: d.bounds,
     workArea: d.workArea,
@@ -160,18 +181,24 @@ type DockPos = { x: number | null; y: number | null; edge?: 'bottom' | 'right'; 
 
 /** The full dock window for the current layout, from the saved position. */
 function fullBounds(pos: DockPos) {
-  const wa = screen.getPrimaryDisplay().workArea;
-  if (dockVertical)
+  const wa = appDisplay().workArea;
+  if (dockVertical) {
+    // saved vx/vy are for the 380x620 window: keep its right edge and middle
+    const w = vW();
+    const h = Math.min(vH(), wa.height);
     return onScreen({
-      x: pos.vx ?? wa.x + wa.width - VDOCK_W - 6,
-      y: pos.vy ?? Math.round(wa.y + wa.height / 2 - VDOCK_H / 2),
-      width: VDOCK_W,
-      height: Math.min(VDOCK_H, wa.height),
+      x: pos.vx != null ? pos.vx + VDOCK_W - w : wa.x + wa.width - w - 6,
+      y: pos.vy != null ? Math.round(pos.vy - (h - Math.min(VDOCK_H, wa.height)) / 2) : Math.round(wa.y + wa.height / 2 - h / 2),
+      width: w,
+      height: h,
     });
+  }
   // saved y is the top of the old 150 px frame; keep the bar's bottom edge there
+  const W = dW();
+  const T = dTall();
   const y = pos.y ?? Math.round(wa.y + wa.height - DOCK_H - 6);
-  const x = pos.x != null ? pos.x - (DOCK_W - DOCK_W_OLD) / 2 : Math.round(wa.x + wa.width / 2 - DOCK_W / 2);
-  return onScreen({ x, y: y + DOCK_H - DOCK_TALL, width: DOCK_W, height: DOCK_TALL });
+  const x = pos.x != null ? Math.round(pos.x + DOCK_W_OLD / 2 - W / 2) : Math.round(wa.x + wa.width / 2 - W / 2);
+  return onScreen({ x, y: y + DOCK_H - T, width: W, height: T });
 }
 
 /** Where the centre of the bar sits inside the full window. */
@@ -181,7 +208,12 @@ function barCentre(w: number, h: number) {
 
 /** Position to save for the full dock (in the same terms fullBounds reads). */
 export function dockSavePos(b: { x: number; y: number }): Partial<DockPos> {
-  return dockVertical ? { vx: b.x, vy: b.y } : { x: b.x + (DOCK_W - DOCK_W_OLD) / 2, y: b.y - DOCK_H + DOCK_TALL };
+  if (dockVertical) {
+    const wa = screen.getDisplayMatching({ ...b, width: 10, height: 10 }).workArea;
+    const h = Math.min(vH(), wa.height);
+    return { vx: b.x + vW() - VDOCK_W, vy: Math.round(b.y + (h - Math.min(VDOCK_H, wa.height)) / 2) };
+  }
+  return { x: Math.round(b.x + dW() / 2 - DOCK_W_OLD / 2), y: b.y - DOCK_H + dTall() };
 }
 
 export function isDockVertical() {
@@ -200,7 +232,7 @@ export function setDockVertical(on: boolean, pos: DockPos) {
 }
 
 export function createDock(pos: DockPos): BrowserWindow {
-  const wa = screen.getPrimaryDisplay().workArea;
+  const wa = appDisplay().workArea;
   dockMini = !!pos.mini;
   dockVertical = pos.edge === 'right';
   const full = fullBounds(pos);
@@ -232,6 +264,47 @@ export function createDock(pos: DockPos): BrowserWindow {
   return win;
 }
 
+/** A bigger or smaller dock: the window grows with it so menus still fit. */
+export function setDockScale(k: number, pos: DockPos) {
+  const v = Math.max(0.7, Math.min(1.5, k || 1));
+  if (v === dockScale) return;
+  dockScale = v;
+  miniAnchor = null;
+  if (dock && !dock.isDestroyed() && !dockMini) dock.setBounds(fullBounds(pos));
+}
+
+/**
+ * Move the app to another display. The dock goes to its default spot there
+ * (saved positions belong to the old screen); returns the dock position to save.
+ */
+export function setAppDisplay(id: number | null, pos: DockPos): DockPos {
+  displayId = id;
+  const next: DockPos = { ...pos, x: null, y: null, vx: null, vy: null, mx: null, my: null };
+  if (overlay && !overlay.isDestroyed()) {
+    overlay.setBounds(appDisplay().bounds);
+    overlay.webContents.send('screen', screenInfo());
+  }
+  if (dock && !dock.isDestroyed()) {
+    miniAnchor = null;
+    if (dockMini) {
+      const wa = appDisplay().workArea;
+      dock.setBounds({ x: wa.x + wa.width - MINI - 24, y: wa.y + wa.height - MINI - 24, width: MINI, height: MINI });
+    } else dock.setBounds(fullBounds(next));
+  }
+  if (hub && !hub.isDestroyed()) {
+    const wa = appDisplay().workArea;
+    const hb = hub.getBounds();
+    hub.setBounds({ x: Math.round(wa.x + (wa.width - hb.width) / 2), y: Math.round(wa.y + (wa.height - hb.height) / 2), width: hb.width, height: hb.height });
+  }
+  return next;
+}
+
+/** Read once at start-up, before the windows are made. */
+export function initDisplayPrefs(id: number | null | undefined, scale: number | undefined) {
+  displayId = id ?? null;
+  dockScale = Math.max(0.7, Math.min(1.5, scale || 1));
+}
+
 export function getDock() {
   return dock;
 }
@@ -251,8 +324,8 @@ export function setDockMini(on: boolean, anchor?: { x: number; y: number } | nul
   const d = dock;
   if (!d || d.isDestroyed()) return { mini: on, ix: 0, iy: 0 };
   const b = d.getBounds();
-  const W = dockVertical ? VDOCK_W : DOCK_W;
-  const H = dockVertical ? Math.min(VDOCK_H, screen.getDisplayMatching(b).workArea.height) : DOCK_TALL;
+  const W = dockVertical ? vW() : dW();
+  const H = dockVertical ? Math.min(vH(), screen.getDisplayMatching(b).workArea.height) : dTall();
   if (on && anchor && anchor.x >= 0 && anchor.y >= 0 && anchor.x <= W && anchor.y <= H) miniAnchor = { x: anchor.x, y: anchor.y };
   const a = miniAnchor && miniAnchor.x <= W && miniAnchor.y <= H ? miniAnchor : barCentre(W, H);
   const cx = on ? b.x + a.x : b.x + b.width / 2;
@@ -317,7 +390,7 @@ export function toggleDock() {
 // ---------------------------------------------------------------------------
 
 export function createHub(): BrowserWindow {
-  const wa = screen.getPrimaryDisplay().workArea;
+  const wa = appDisplay().workArea;
   const w = Math.min(920, wa.width - 40);
   const h = Math.min(610, wa.height - 40);
   const win = new BrowserWindow({

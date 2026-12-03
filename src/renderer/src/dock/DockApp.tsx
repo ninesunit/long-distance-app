@@ -54,8 +54,8 @@ export default function DockApp() {
   const [walkieTx, setWalkieTx] = useState(false);
   const [walkieRx, setWalkieRx] = useState(false);
   const [partnerTalking, setPartnerTalking] = useState(false);
-  const [menu, setMenuRaw] = useState<null | 'heart' | 'flag' | 'focus' | 'pages'>(null);
-  const setMenu = (v: boolean | ((m: boolean) => boolean), which: 'heart' | 'flag' | 'focus' | 'pages' = 'heart') => {
+  const [menu, setMenuRaw] = useState<null | 'heart' | 'flag' | 'focus' | 'pages' | 'send'>(null);
+  const setMenu = (v: boolean | ((m: boolean) => boolean), which: 'heart' | 'flag' | 'focus' | 'pages' | 'send' = 'heart') => {
     setMenuRaw((cur) => {
       const open = typeof v === 'function' ? v(cur === which) : v;
       return open ? which : cur === which || !open ? null : cur;
@@ -63,6 +63,9 @@ export default function DockApp() {
   };
   const [note, setNote] = useState<string | null>(null);
   const [vertical, setVertical] = useState(false);
+  // the horizontal bar is drawn a touch smaller so both layouts match in size;
+  // the dock size setting scales either
+  const ds = Math.max(0.7, Math.min(1.5, prefs.dockScale ?? 1)) * (vertical ? 1 : 0.86);
   const meRec = useRecord<Person>('people', id?.deviceId ?? '_');
   const focusRec = useRecord<FocusRec>('couple', 'focus');
   const now = useNow(1000);
@@ -127,7 +130,7 @@ export default function DockApp() {
     const btn = barRef.current?.querySelector('.dock-collapse')?.getBoundingClientRect();
     const bar = barRef.current?.getBoundingClientRect();
     const anchor = btn ? { x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) } : undefined;
-    setTOrigin(btn && bar ? `${anchor!.x - bar.left}px ${anchor!.y - bar.top}px` : vertical ? '60% 50%' : '50% 60%');
+    setTOrigin(btn && bar ? `${(anchor!.x - bar.left) / ds}px ${(anchor!.y - bar.top) / ds}px` : vertical ? '60% 50%' : '50% 60%');
     setFold(anchor ?? null);
     setClosing(true);
     setMenu(false);
@@ -148,7 +151,7 @@ export default function DockApp() {
   useLayoutEffect(() => {
     if (mini !== false || !origin || !barRef.current) return;
     const r = barRef.current.getBoundingClientRect();
-    setTOrigin(`${Math.round(origin.x - r.left)}px ${Math.round(origin.y - r.top)}px`);
+    setTOrigin(`${Math.round((origin.x - r.left) / ds)}px ${Math.round((origin.y - r.top) / ds)}px`);
   }, [mini, origin]);
 
   useBus((m) => {
@@ -339,10 +342,12 @@ export default function DockApp() {
   return (
     <motion.div
       className={`dock-root ${vertical ? 'vertical' : ''}`}
+      style={{ ['--ds' as any]: ds }}
       initial={origin ? { clipPath: clipAt(origin) } : false}
       animate={closing && anchorPt ? { clipPath: clipAt(anchorPt) } : { clipPath: OPEN }}
       transition={closing ? { duration: 0.28, ease: [0.55, 0, 0.8, 0.2] } : { duration: 0.46, ease: [0.16, 1, 0.3, 1] }}
     >
+      <div className="dock-scale" style={{ transform: `scale(${ds})`, transformOrigin: vertical ? '100% 50%' : '50% 100%' }}>
       <motion.div
         ref={barRef}
         className="dock-bar"
@@ -530,19 +535,53 @@ export default function DockApp() {
                     {label}
                   </motion.button>
                 ))}
-                <motion.button onClick={sendClipboard} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.16 }} title="Copy a link or some text, then click: the cat carries it over">
-                  <img className="px" src={iconPath('letter')} />
-                  Send what you copied
-                </motion.button>
-                <motion.button onClick={sendFile} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 }} title="Pick a file (up to 200 MB): the cat carries it over">
-                  <img className="px" src={trinketUrl(FILE, 2)} />
-                  Send a file
-                </motion.button>
               </motion.div>
             )}
           </AnimatePresence>
         </div>
 
+        )}
+
+        {/* send: the cat carries letters, files and links over */}
+        {presence !== 'solo' && (
+          <div className="dock-heart-wrap">
+            <motion.button
+              className="dock-flag dock-send"
+              onClick={() => setMenu((v) => !v, 'send')}
+              whileHover={{ scale: 1.1, y: -3 }}
+              whileTap={{ scale: 0.9 }}
+              title={`Send ${partnerName} a letter, a file or a link: the cat carries it over`}
+            >
+              <SendIcon />
+            </motion.button>
+            <AnimatePresence>
+              {menu === 'send' && (
+                <motion.div className="dock-menu" data-hit initial={{ opacity: 0, y: 10, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, scale: 0.92 }} transition={{ type: 'spring', stiffness: 500, damping: 30 }}>
+                  <div className="dock-menu-head">{petRec?.data.name ?? 'The cat'} carries it to {partnerName}</div>
+                  <motion.button
+                    onClick={() => {
+                      setMenuRaw(null);
+                      bus({ t: 'open', page: 'letters' });
+                    }}
+                    initial={{ opacity: 0, x: -8 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    title="Write a letter in the hub"
+                  >
+                    <img className="px" src={iconPath('letter')} />
+                    Write a letter
+                  </motion.button>
+                  <motion.button onClick={sendFile} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.04 }} title="Pick a file (up to 200 MB)">
+                    <img className="px" src={trinketUrl(FILE, 2)} />
+                    Send a file
+                  </motion.button>
+                  <motion.button onClick={sendClipboard} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.08 }} title="Copy a link or some text first">
+                    <img className="px" src={iconPath('star')} />
+                    Send what you copied
+                  </motion.button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         )}
 
         {/* status flag */}
@@ -673,6 +712,7 @@ export default function DockApp() {
           </svg>
         </motion.button>
       </motion.div>
+      </div>
 
       <AnimatePresence>
         {note && !(walkieTx || walkieRx || partnerTalking) && (
@@ -695,6 +735,17 @@ export default function DockApp() {
         )}
       </AnimatePresence>
     </motion.div>
+  );
+}
+
+function SendIcon() {
+  // a pixel envelope with a little heart seal
+  return (
+    <svg className="dock-svg" viewBox="0 0 12 12" shapeRendering="crispEdges">
+      <path fill="#2a1438" d="M1 2h10v1H1zM1 9h10v1H1zM0 3h1v6H0zM11 3h1v6h-1zM2 3h1v1H2zM9 3h1v1H9zM3 4h1v1H3zM8 4h1v1H8zM4 5h1v1H4zM7 5h1v1H7z" />
+      <path fill="#fff6e9" d="M1 3h1v6H1zM10 3h1v6h-1zM2 4h1v5H2zM9 4h1v5H9zM3 5h1v4H3zM8 5h1v4H8zM4 6h4v3H4zM3 3h6v1H3zM4 4h4v1H4z" />
+      <path fill="#f27c9a" d="M5 5h2v1H5zM5 6h2v1H5z" />
+    </svg>
   );
 }
 

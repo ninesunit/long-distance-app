@@ -113,6 +113,7 @@ if (!(window as any).ld) {
     onHubOpen: on('hub:open'),
     onHubShown: on('hub:shown'),
     onHubClosing: on('hub:closing'),
+    displays: async () => [{ id: 1, label: 'Display 1', width: window.screen.width, height: window.screen.height, primary: true, current: true, x: 0 }],
     screen: async () => ({
       bounds: { x: 0, y: 0, width: innerWidth, height: innerHeight },
       workArea: { x: 0, y: 0, width: innerWidth, height: innerHeight - 48 },

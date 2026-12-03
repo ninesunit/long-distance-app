@@ -106,6 +106,8 @@ export interface SimEnv {
   learn?: (kind: 'food' | 'throw' | 'pet', arg?: string) => void;
   /** Bring out a toy (the cat fetches its own yarn); returns its id. */
   spawnToy?: (kind: ToyKind, x: number) => string;
+  /** True when a hard throw at a side edge may carry it over to the partner. */
+  canExit?: () => boolean;
   /** Local hour, overridable for tests. */
   hour?: () => number;
   /** 0 = normal build, 1 = very chonky (walks slower, waddles). */
@@ -189,6 +191,12 @@ export class PetSim {
   private leaveDir: 1 | -1 = 1;
   private spin = 0;
   private arrivedAt = Date.now();
+  /** Sailing off a side edge after a throw (-1 left, 1 right). */
+  private exiting: 0 | 1 | -1 = 0;
+  /** Flying in from a side edge (which side), walls off till it is inside. */
+  private flyIn: 0 | 1 | -1 = 0;
+  /** How it left the screen last time. */
+  exitHow: 'walk' | 'fling' = 'walk';
   private entering = false;
   /** Inner drives that rise over time and fall when satisfied. */
   drives: Drives = { play: 45, affection: 40, curiosity: 50 };
@@ -356,6 +364,8 @@ export class PetSim {
 
   grab() {
     this.plan = null;
+    this.exiting = 0;
+    this.flyIn = 0;
     if (this.mode !== 'held') this.y = this.abs;
     this.base = 0;
     this.perch = null;
@@ -383,7 +393,7 @@ export class PetSim {
   }
 
   pet() {
-    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump') return;
+    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump' || this.mode === 'leave' || this.plan?.mode === 'leave' || this.gone) return;
     this.env.learn?.('pet');
     this.bumpDrive('affection', -18);
     const wasAsleep = this.mode === 'sleep' || this.mode === 'nap' || this.mode === 'loaf';
@@ -397,7 +407,7 @@ export class PetSim {
   }
 
   greet() {
-    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump') return;
+    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump' || this.mode === 'leave' || this.plan?.mode === 'leave' || this.gone) return;
     this.plan = null;
     this.set('greet', 2.2);
     this.say('love', 2.5);
@@ -405,7 +415,7 @@ export class PetSim {
   }
 
   react(kind: 'think' | 'kiss' | 'hug' | 'boop' | 'goodnight' | 'hold') {
-    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump') return;
+    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'jump' || this.mode === 'leave' || this.plan?.mode === 'leave' || this.gone) return;
     this.plan = null;
     this.lastAttention = Date.now();
     if (kind === 'goodnight') {
@@ -430,6 +440,7 @@ export class PetSim {
     // already hopping down on the way out: let the hop finish
     if (this.plan?.mode === 'leave' && this.mode === 'jump') return;
     const W = this.env.width();
+    this.exitHow = 'walk';
     this.leaveDir = dir ?? (this.x > W / 2 ? 1 : -1);
     this.toyId = null;
     this.env.setSleeping(false);
@@ -471,13 +482,18 @@ export class PetSim {
     this.env.setSleeping(true);
   }
 
+  /** Heading off the edge (or hopping down to do so). */
+  get isLeaving() {
+    return this.mode === 'leave' || this.plan?.mode === 'leave';
+  }
+
   get isEntering() {
     return this.entering;
   }
 
   /** Trot over to x and have a sniff (picking something up there). */
   goSniff(x: number) {
-    if (this.gone) return;
+    if (this.gone || this.mode === 'leave' || this.plan?.mode === 'leave') return;
     if (this.perch) this.goDown();
     const side = x > this.x ? -1 : 1;
     this.toyId = null;
@@ -489,6 +505,8 @@ export class PetSim {
   enter(from: 'left' | 'right') {
     const W = this.env.width();
     this.gone = false;
+    this.exiting = 0;
+    this.flyIn = 0;
     this.perch = null;
     this.base = 0;
     this.y = 0;
@@ -501,6 +519,45 @@ export class PetSim {
     this.facing = from === 'left' ? 1 : -1;
     this.set('walk');
     this.say('love', 2);
+  }
+
+  /** Let go right at the shared edge: off it goes, over to the partner. */
+  flingOut(dir: 1 | -1, vy = 300) {
+    if (this.gone) return;
+    const S = this.env.scale();
+    this.vx = dir * Math.max(1300, Math.abs(this.vx)) * (S / 2);
+    this.vy = clamp(vy, 200, 1400);
+    this.spin = dir * 7;
+    this.exiting = dir;
+    this.perch = null;
+    this.base = 0;
+    this.plan = null;
+    this.env.sound('whoosh');
+    this.set('fall');
+  }
+
+  /** Thrown over from the partner's screen: it comes flying in and lands. */
+  enterFlung(from: 'left' | 'right', h = 0.4) {
+    const W = this.env.width();
+    const S = this.env.scale();
+    const dir = from === 'left' ? 1 : -1;
+    this.gone = false;
+    this.perch = null;
+    this.base = 0;
+    this.exiting = 0;
+    this.flyIn = dir === 1 ? -1 : 1;
+    this.x = from === 'left' ? -this.catW * 0.7 : W + this.catW * 0.7;
+    this.y = clamp(h, 0.1, 0.8) * this.env.groundH();
+    this.vx = dir * rnd(900, 1250) * (S / 2);
+    this.vy = rnd(250, 500);
+    this.spin = dir * 6;
+    this.facing = dir;
+    this.arrivedAt = Date.now();
+    this.entering = false;
+    this.plan = null;
+    this.set('fall');
+    this.say('!', 1.4);
+    this.env.sound('whoosh');
   }
 
   /** Slow strokes over the head: eyes closed, purring. */
@@ -535,13 +592,20 @@ export class PetSim {
   }
 
   /** Its favourite food just appeared: excited, and off it goes. */
-  excited(x: number, toyId: string) {
-    if (this.gone || ['held', 'fall', 'jump', 'leave', 'eat', 'drink', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'].includes(this.mode) || this.perch) return;
+  excited(x: number, toyId: string): boolean {
+    if (this.gone || ['held', 'fall', 'jump', 'land', 'leave', 'eat', 'drink', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'bath', 'wet', 'shake'].includes(this.mode)) return false;
+    if (this.perch) {
+      this.goDown();
+      return false;
+    }
+    this.plan = null;
     this.say('love', 2.4);
     this.env.sound('meow-happy');
     this.toyId = toyId;
     const side = x > this.x ? -1 : 1;
-    this.walkTo(x + side * this.catW * 0.42, { mode: 'eat', dur: 3.4, toyId }, true);
+    const t = this.env.toys().find((q) => q.id === toyId);
+    this.walkTo(x + side * this.catW * 0.42, { mode: t?.kind === 'milk' ? 'drink' : 'eat', dur: 3.4, toyId }, true);
+    return true;
   }
 
   /** Someone gave it a bath: bubbles, a grumpy face, then a big shake. */
@@ -562,7 +626,7 @@ export class PetSim {
   sadUntil = 0;
 
   private busyForNudge() {
-    return this.gone || this.perch || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'edgepeek', 'bath'].includes(this.mode);
+    return this.gone || this.perch || this.plan?.mode === 'leave' || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'edgepeek', 'bath'].includes(this.mode);
   }
 
   /**
@@ -598,7 +662,7 @@ export class PetSim {
 
   /** Called back and forth too often: sit down, dizzy and grumpy. */
   refuse() {
-    if (this.gone || ['held', 'fall', 'jump'].includes(this.mode)) return;
+    if (this.gone || ['held', 'fall', 'jump', 'leave'].includes(this.mode)) return;
     this.plan = null;
     this.set('dizzy', 5);
     this.say('grumpy', 4);
@@ -896,9 +960,10 @@ export class PetSim {
       case 'sushi':
       case 'fish':
       case 'cupcake':
-        return n.fullness < 85 ? go('eat', 3.4) : go('sniff', 1.4, 0.5);
+        // food put down for it always gets eaten: a full cat just takes its time
+        return go('eat', n.fullness < 85 ? 3.4 : 4.4);
       case 'milk':
-        return n.thirst < 85 ? go('drink', 3.2) : go('sit', 4);
+        return go('drink', n.thirst < 85 ? 3.2 : 4.2);
       default:
         return go('sit', rnd(3, 6), 0.6);
     }
@@ -1655,15 +1720,37 @@ export class PetSim {
           }
           this.spin = -this.spin * 0.7 + (Math.random() - 0.5) * 3;
         };
-        if (this.x < m) {
-          this.x = m;
-          wallHit(this.vx);
-          this.vx = Math.abs(this.vx) * 0.62;
+        // thrown hard at a side edge with the partner online: it sails right
+        // through to their screen
+        if (!this.exiting && Math.abs(this.vx) > 1100 && (this.x < m || this.x > W - m) && Math.sign(this.vx) === (this.x < m ? -1 : 1) && this.env.canExit?.()) {
+          this.exiting = this.x < m ? -1 : 1;
+          this.env.sound('whoosh');
         }
-        if (this.x > W - m) {
-          this.x = W - m;
-          wallHit(this.vx);
-          this.vx = -Math.abs(this.vx) * 0.62;
+        // flying in from the partner's side: no wall until it is all the way in
+        if (this.flyIn && this.x > m && this.x < W - m) this.flyIn = 0;
+        if (this.exiting) {
+          if ((this.exiting > 0 && this.x > W + this.catW * 0.8) || (this.exiting < 0 && this.x < -this.catW * 0.8)) {
+            this.exitHow = 'fling';
+            this.exiting = 0;
+            this.gone = true;
+            this.plan = null;
+            this.spin = 0;
+            this.rot = 0;
+            this.y = 0;
+            this.set('gone');
+            break;
+          }
+        } else if (!this.flyIn) {
+          if (this.x < m) {
+            this.x = m;
+            wallHit(this.vx);
+            this.vx = Math.abs(this.vx) * 0.62;
+          }
+          if (this.x > W - m) {
+            this.x = W - m;
+            wallHit(this.vx);
+            this.vx = -Math.abs(this.vx) * 0.62;
+          }
         }
         // the top of the screen is a wall too
         const ceil = this.env.groundH() - 50 * S;
@@ -1679,7 +1766,7 @@ export class PetSim {
           this.spin *= 1 - dt * 0.6;
         } else this.rot = clamp(this.vx * 0.0004, -0.6, 0.6);
         // land on a window edge on the way down
-        if (this.vy < 0) {
+        if (this.vy < 0 && !this.exiting) {
           for (const l of this.env.ledges()) {
             if (prev >= l.h - 1 && this.y <= l.h && this.x > l.x0 + 6 && this.x < l.x1 - 6) {
               this.landOn(l.id, l.h);
@@ -1693,7 +1780,12 @@ export class PetSim {
           }
           if (this.mode !== 'fall') break;
         }
-        if (this.y <= 0) {
+        if (this.y <= 0 && this.exiting) {
+          // skids along and out, never stopping short of the edge
+          this.y = 0;
+          this.vy = Math.max(-this.vy * 0.35, 220);
+          if (Math.abs(this.vx) < 700 * (S / 2)) this.vx = this.exiting * 700 * (S / 2);
+        } else if (this.y <= 0) {
           const impact = -this.vy;
           this.y = 0;
           if (impact > 700 * (S / 2)) {
@@ -1769,13 +1861,13 @@ export class PetSim {
         if (Math.floor(this.t / 1.1) !== Math.floor((this.t - dt) / 1.1)) this.env.sound(this.mode === 'eat' ? 'crunch' : 'lap');
         if (this.t > this.dur) {
           const toy = this.env.toys().find((x) => x.id === this.toyId);
-          if (this.mode === 'eat') {
-            const kind = toy?.kind;
-            this.env.feed(kind === 'cupcake' ? { fullness: 18, energy: 14, happiness: 6 } : { fullness: 32, happiness: 5 }, 5);
-          } else this.env.feed({ thirst: 40, happiness: 3 }, 4);
+          // what it gets depends on what was in the bowl, not on how it was eaten
+          const kind = toy?.kind ?? (this.mode === 'drink' ? 'milk' : 'fish');
+          if (kind === 'milk') this.env.feed({ thirst: 45, happiness: 4 }, 4);
+          else if (kind === 'cupcake') this.env.feed({ fullness: 18, energy: 14, happiness: 8 }, 5);
+          else this.env.feed({ fullness: 32, happiness: 5 }, 5);
           if (toy && !toy.permanent) this.env.consumeToy(toy.id);
-          if (this.mode === 'eat' && toy) this.env.learn?.('food', toy.kind);
-          if (this.mode === 'drink') this.env.learn?.('food', 'milk');
+          this.env.learn?.('food', kind);
           this.say('love', 1.6);
           if (Math.random() < 0.45) this.set('groom', rnd(2.5, 4));
           else this.set('sit', rnd(2, 4));
@@ -1827,7 +1919,7 @@ export class PetSim {
           const food = toy && ['sushi', 'fish', 'cupcake', 'milk'].includes(toy.kind);
           if (food && toy) {
             // picky: give it a go, or walk off unimpressed
-            if (Math.random() < 0.6) {
+            if (Math.random() < 0.85) {
               this.set(toy.kind === 'milk' ? 'drink' : 'eat', 3.2);
               this.say('?', 1);
             } else {

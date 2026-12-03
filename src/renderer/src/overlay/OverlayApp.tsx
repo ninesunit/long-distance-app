@@ -17,7 +17,7 @@ import {
   sendLive,
 } from '../lib/api';
 import { play, applyVolumes } from '../lib/sfx';
-import { iconPath } from '../lib/sprites';
+import { iconPath, toyDef } from '../lib/sprites';
 import { trinketById } from '../lib/trinkets';
 import { flagLabel, myTz, wxFeel } from '../lib/couple';
 import { todayKey } from '../lib/time';
@@ -120,9 +120,15 @@ export default function OverlayApp() {
         }
         if (ev === 'lost') toast({ title: `${cat} came back`, body: `It could not reach ${name}'s screen. The connection may have dropped.`, icon: 'cat' });
         if (ev === 'nocome') toast({ title: `${cat} did not come`, body: `It may be napping or busy on ${name}'s screen. Try again in a moment.`, icon: 'cat' });
-        if (ev === 'busy') toast({ title: `${cat} needs a breather`, body: 'It has been called back and forth too often.', icon: 'cat' });
+        if (ev === 'flung') toast({ title: `Wheee! ${cat} flew over to ${name}`, body: 'Call it back from the dock, or have them throw it back.', icon: 'cat' });
+        if (ev === 'flungIn') toast({ title: `${cat} came flying in`, body: `${name} threw it over to you.`, icon: 'cat' });
+                if (ev === 'busy') toast({ title: `${cat} needs a breather`, body: 'It has been called back and forth too often.', icon: 'cat' });
       },
-      favourite: (who) => {
+      toyThrown: (kind) => {
+        const name = getIdentity()?.partnerName || 'your partner';
+        toast({ title: `Sent over to ${name}`, body: `The ${toyDef(kind as Toy['kind'])?.label.toLowerCase() ?? kind} is on their screen now.`, icon: 'cat' });
+      },
+            favourite: (who) => {
         const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
         const mine = who === getIdentity()?.deviceId;
         const name = getIdentity()?.partnerName || 'your partner';
@@ -292,7 +298,12 @@ export default function OverlayApp() {
     if (engine.current) engine.current.myFlag = myFlag;
     if (prevMine.current !== undefined && myFlag && myFlag !== prevMine.current) {
       const cat = pet?.data.name || 'The cat';
-      const what = { studying: `${cat} put on its reading glasses and will keep things calm.`, gaming: `${cat} grabbed its headphones.`, eating: `${cat} is having a snack with you.`, hugs: `${cat} is coming over for a cuddle. ${partnerName} sees a sign asking for a hug.`, afk: `${cat} will nap until you are back.` }[myFlag];
+      const e = engine.current;
+      // asking for hugs really does bring the cat over when it is on the partner's screen
+      const away = !!e && !e.hasCat && e.connected;
+      if (myFlag === 'hugs' && away) e!.callCat();
+      const hugs = away ? `${cat} is on its way over for a cuddle. ${partnerName} sees a sign asking for a hug.` : `${cat} will snuggle up close. ${partnerName} sees a sign asking for a hug.`;
+      const what = { studying: `${cat} put on its reading glasses and will keep things calm.`, gaming: `${cat} grabbed its headphones.`, eating: `${cat} is having a snack with you.`, hugs, afk: `${cat} will nap until you are back.` }[myFlag];
       toast({ title: flagLabel(myFlag) ?? 'Status set', body: what, icon: 'cat' });
     }
     prevMine.current = myFlag;
@@ -616,8 +627,10 @@ export default function OverlayApp() {
     const e = engine.current;
     const id = getIdentity();
     const me = id?.deviceId ?? 'me';
-    // it goes wherever the cat is: here, or over on the partner's screen
-    const there = !!e && !e.hasCat && e.connected && !!id?.partnerId;
+    // food and treats go wherever the cat is (here, or over on the partner's
+    // screen) so it can be fed from either side; toys and decor stay here
+    const food = ['sushi', 'fish', 'cupcake', 'milk'].includes(kind);
+    const there = food && !!e && !e.hasCat && e.connected && !!id?.partnerId;
     let x: number;
     if (there || !e) x = 0.25 + Math.random() * 0.5;
     else {

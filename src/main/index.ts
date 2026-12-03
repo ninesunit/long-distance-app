@@ -5,7 +5,7 @@ import { SettingsStore } from './settings';
 import { Core } from './core/core';
 import { sidecarBinary } from './core/net';
 import { registerIpc } from './ipc';
-import { createDock, createOverlay, openHub, setRendererBase, broadcast, getOverlay, getDock, allWindows } from './windows';
+import { initDisplayPrefs, createDock, createOverlay, openHub, setRendererBase, broadcast, getOverlay, getDock, allWindows } from './windows';
 import { Desk } from './desk';
 import { setDesk, logError } from './ipc';
 import { createTray } from './tray';
@@ -65,6 +65,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc(core);
     await core.start();
 
+    initDisplayPrefs(settings.data.prefs.displayId, settings.data.prefs.dockScale);
     createOverlay();
     createDock(settings.data.prefs.dock);
     createTray(app.isPackaged ? path.join(__dirname, '..', '..', 'renderer') : rendererDir);

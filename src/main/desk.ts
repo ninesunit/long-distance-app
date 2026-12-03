@@ -6,6 +6,7 @@
 // Windows only. Uses koffi to call user32/dwmapi directly: no native build.
 
 import { screen, powerMonitor, type BrowserWindow } from 'electron';
+import { appDisplay } from './windows';
 
 export interface Ledge {
   id: string; // window handle
@@ -164,7 +165,7 @@ export class Desk {
     if (this.api) {
       try {
         const own = this.ownIds();
-        const d = screen.getPrimaryDisplay();
+        const d = appDisplay();
         const raw = this.api.list().filter((w) => !own.has(w.id));
         // Window rects are physical pixels; the overlay works in DIPs.
         const dip = raw.map((w) => {

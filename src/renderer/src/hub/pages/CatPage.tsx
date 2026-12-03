@@ -74,7 +74,11 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
     setDropped(kind);
     setTimeout(() => setDropped((d) => (d === kind ? null : d)), 1200);
   };
-  const onDesk = useMemo(() => toys.slice().sort((a, b) => b.data.at - a.data.at), [toys]);
+  // only what is on this computer's desktop: the partner's things live on theirs
+  const onDesk = useMemo(() => {
+    const me = ident?.deviceId;
+    return toys.filter((t) => !me || (t.data.screen ?? t.data.by) === me || t.data.by === 'cat').sort((a, b) => b.data.at - a.data.at);
+  }, [toys, ident?.deviceId]);
 
   return (
     <motion.div variants={stagger} initial="hidden" animate="show">

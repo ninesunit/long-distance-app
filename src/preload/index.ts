@@ -57,6 +57,7 @@ const api = {
   onHubShown: (fn: Fn) => on('hub:shown', fn),
   onHubClosing: (fn: Fn) => on('hub:closing', fn),
   screen: () => ipcRenderer.invoke('screen:info'),
+  displays: () => ipcRenderer.invoke('screen:list'),
   cursor: () => ipcRenderer.invoke('screen:cursor'),
   onScreen: (fn: Fn) => on('screen', fn),
   onLaserCursor: (fn: Fn) => on('laser:cursor', fn),

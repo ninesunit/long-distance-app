@@ -8,6 +8,10 @@
   padding-bottom: 8px;
   pointer-events: none;
 }
+.dock-scale {
+  display: flex;
+  pointer-events: none;
+}
 .dock-root [data-hit],
 .dock-root [data-hit] * {
   pointer-events: auto;
@@ -284,6 +288,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  white-space: nowrap;
   padding: 8px 10px;
   border: none;
   background: transparent;
@@ -341,7 +346,7 @@
 
 .dock-talk {
   position: absolute;
-  bottom: 84px;
+  bottom: calc(18px + 66px * var(--ds, 1));
   max-width: 420px;
   text-align: center;
   padding: 6px 14px;
@@ -697,7 +702,7 @@
 .vertical .dock-talk {
   bottom: auto;
   top: 50%;
-  right: 70px;
+  right: calc(18px + 52px * var(--ds, 1));
   translate: 0 -50%;
   max-width: 260px;
 }

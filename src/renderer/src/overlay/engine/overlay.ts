@@ -77,7 +77,8 @@ export interface EngineCallbacks {
   catHover: (info: { x: number; y: number; name: string } | null) => void;
   levelUp: (lvl: number) => void;
   /** The cat left for, or came back from, the partner's screen; or refused a call. */
-  catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy' | 'lost' | 'nocome', secs?: number) => void;
+  catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy' | 'lost' | 'nocome' | 'flung' | 'flungIn', secs?: number) => void;
+  toyThrown?: (kind: string) => void;
   /** The cat found a trinket and dropped it at x. */
   foundGift?: (item: string, x: number) => void;
   /** The cat set down mail it brought over, at x. */
@@ -129,6 +130,9 @@ export class OverlayEngine {
   private needs = DEFAULT_PET.needs;
   private sleeping = false;
   private dirtyNeeds = 0;
+  private toysLoaded = false;
+  /** Toys removed here, kept out even if a stale copy of the record turns up. */
+  private goneToys = new Set<string>();
   private lastPersist = 0;
   toys = new Map<string, ToyDisplay>();
   private localLaser: { x: number; y: number } | null = null;
@@ -163,6 +167,14 @@ export class OverlayEngine {
   private lastConnectedAt = Date.now() - OFFLINE_GRACE + 8000; // 8 s at start to find the partner
   private callAt = 0;
   private pendingCall = 0;
+  private departing: { until: number; run: boolean; dir?: 1 | -1 } | null = null;
+  /** Held against a side edge, ready to go over (-1 left, 1 right). */
+  private edgeHold: 0 | 1 | -1 = 0;
+  private lastPeekSend = 0;
+  /** The partner is holding the cat (or a toy) against our shared edge. */
+  private peek: { side: 'left' | 'right'; y: number; t: number; kind?: string; pose?: string; at0: number } | null = null;
+  /** Where the last peek was, so a thrown cat flies in at that height. */
+  private lastPeekY = 0.4;
   private awaitArrive = 0;
   private lastAck = 0;
   myHold = false;
@@ -226,6 +238,7 @@ export class OverlayEngine {
       habits: () => this.habits,
       learn: (kind, arg) => this.learn(kind, arg),
       spawnToy: (kind, x) => this.spawnToyAt(kind, x),
+      canExit: () => this.canSendOver(),
       chonk: () => this.chonk,
       focus: () => this.focus,
       weather: () => this.weather,
@@ -338,6 +351,28 @@ export class OverlayEngine {
     }
   }
 
+  /** Can the cat (or a toy) be sent across to the partner right now? */
+  private canSendOver() {
+    return this.connected && !!this.partnerId && this.hasCat && this.catVisible && !this.mailTrip && Date.now() >= this.refuseUntil;
+  }
+
+  /** Which side edge (if any) the pointer is pressed up against. */
+  private edgeAt(x: number): 0 | 1 | -1 {
+    const m = Math.max(26, 30 * (this.S / 1.4));
+    return x < m ? -1 : x > this.W - m ? 1 : 0;
+  }
+
+  private sendPeek(kind: 'cat' | 'toy', on: boolean, dir: 0 | 1 | -1, y: number, toyKind = '') {
+    const now = performance.now();
+    if (on && now - this.lastPeekSend < 70) return;
+    this.lastPeekSend = now;
+    // our right edge is their left edge
+    const side = dir > 0 ? 'left' : 'right';
+    const fy = Math.max(0, Math.min(1, (this.groundY - y) / Math.max(1, this.groundY)));
+    if (kind === 'cat') sendLive({ t: 'cat-peek', by: this.me, on, side, y: fy });
+    else sendLive({ t: 'toy-peek', by: this.me, on, side, y: fy, kind: toyKind });
+  }
+
   /** Ask the cat to come over from the partner's screen. */
   callCat() {
     if (this.hasCat || !this.connected) return;
@@ -345,8 +380,11 @@ export class OverlayEngine {
     sendLive({ t: 'cat-call', by: this.me });
   }
 
-  private sendCatAway(run: boolean) {
-    this.sim.leave(undefined, run);
+  private sendCatAway(run: boolean, dir?: 1 | -1) {
+    this.sim.leave(dir, run);
+    // keep at it until it is really off the screen: nothing on the way (a tap,
+    // a toy, a pat) gets to cancel the trip
+    this.departing = { until: Date.now() + 20_000, run, dir };
   }
 
   private recentTrips() {
@@ -401,7 +439,10 @@ export class OverlayEngine {
     const seen = new Set<string>();
     for (const r of recs) {
       // food and toys stay on the screen they were put down on
-      if (!r.data.permanent && r.data.screen && r.data.screen !== this.me) continue;
+      // everything on the desktop belongs to the screen it was put down on
+      // (old records without a screen belong to whoever put them there)
+      if (this.me && (r.data.screen ?? r.data.by) !== this.me && r.data.by !== 'cat') continue;
+      if (this.goneToys.has(r.id)) continue;
       seen.add(r.id);
       const ex = this.toys.get(r.id);
       const tx = r.data.x * this.W;
@@ -410,7 +451,8 @@ export class OverlayEngine {
         if (!ex.dragging) ex.tx = tx;
         ex.removing = 0;
       } else {
-        const fresh = now - r.data.at < 5000;
+        // new since the last update (clock-skew safe: the partner's PC may run fast or slow)
+        const fresh = this.toysLoaded ? Math.abs(now - r.data.at) < 10 * 60_000 : now - r.data.at < 5000;
         this.toys.set(r.id, {
           id: r.id,
           kind: r.data.kind,
@@ -425,26 +467,36 @@ export class OverlayEngine {
         });
         if (fresh) {
           play('pop');
-          if (this.hasCat && this.catVisible) {
-            const id = r.id;
-            const fav = this.sim.favouriteFood() === r.data.kind;
-            // a beat later, so the toy has landed before the cat turns to it
-            setTimeout(() => {
-              if (fav) {
-                this.sim.excited(tx, id);
-                this.fx.emit('heart', this.view.x, this.groundY - this.view.y - 40 * this.S, 8, { spread: 2 });
-              } else this.sim.noticeToy(id);
-            }, 450);
-          }
+          // a beat later, so the toy has landed before the cat turns to it
+          setTimeout(() => this.offerToy(r.id, 0), 450);
         }
       }
     }
+    this.toysLoaded = true;
     for (const [id, t] of this.toys) {
       if (!seen.has(id) && !t.removing) {
         t.removing = 0.001;
         this.fx.emit('dust', t.x, this.groundY - 6, 8, { speed: 1.4 });
       }
     }
+  }
+
+  /**
+   * Point the cat at something just put down. When it is busy (carried, mid-air,
+   * still eating, walking in from the edge) it tries again for a while.
+   */
+  private offerToy(id: string, tries: number) {
+    const t = this.toys.get(id);
+    if (!t || t.removing || tries > 24) return;
+    if (!this.hasCat) return;
+    let ok = false;
+    if (this.catVisible) {
+      if (this.sim.favouriteFood() === t.kind) {
+        ok = this.sim.excited(t.x, id);
+        if (ok) this.fx.emit('heart', this.view.x, this.groundY - this.view.y - 40 * this.S, 8, { spread: 2 });
+      } else ok = this.sim.noticeToy(id);
+    }
+    if (!ok) setTimeout(() => this.offerToy(id, tries + 1), 1200);
   }
 
   private toyViews(): ToyView[] {
@@ -571,6 +623,9 @@ export class OverlayEngine {
   private removeToy(id: string, eaten: boolean) {
     const t = this.toys.get(id);
     if (t && eaten) this.fx.emit('crumb', t.x, this.groundY - 8, 12);
+    // gone at once here; the store catches up
+    if (t && !t.removing) t.removing = 0.001;
+    this.goneToys.add(id);
     ld.del('toys', id);
   }
 
@@ -610,7 +665,12 @@ export class OverlayEngine {
   onLive(m: LiveMsg) {
     switch (m.t) {
       case 'cat-call': {
-        if (!this.hasCat || !this.catVisible || this.sim.gone || this.sim.mode === 'leave') break;
+        if (!this.hasCat || this.sim.isLeaving) break;
+        // out fetching the mail: it goes once it is back
+        if (!this.catVisible || this.sim.gone) {
+          this.pendingCall = Date.now();
+          break;
+        }
         // being carried, mid-jump or in the bath: it comes as soon as it can
         if (BUSY.includes(this.sim.mode)) {
           this.pendingCall = Date.now();
@@ -633,6 +693,15 @@ export class OverlayEngine {
       case 'cat-refuse':
         this.callAt = 0;
         this.cb.catTravel?.('refused', m.secs);
+        break;
+      case 'cat-peek':
+      case 'toy-peek':
+        if (!m.on) {
+          if (this.peek && (m.t === 'cat-peek') === !this.peek.kind) this.peek = null;
+          break;
+        }
+        if (m.t === 'cat-peek') this.lastPeekY = m.y;
+        this.peek = { side: m.side, y: m.y, t: performance.now(), kind: m.t === 'toy-peek' ? m.kind : undefined, at0: this.peek && this.peek.side === m.side ? this.peek.at0 : performance.now() };
         break;
       case 'cat-arrived':
         if (this.catHome && this.catHome.at === m.at) this.awaitArrive = 0;
@@ -995,6 +1064,12 @@ export class OverlayEngine {
         const cy = this.groundY - (y - d.oy);
         const v = this.velocity();
         this.sim.drag(cx, cy, v.vx);
+        // pressed up against a side edge: it pokes out on the partner's screen
+        const e = this.canSendOver() ? this.edgeAt(x) : 0;
+        if (e) this.sendPeek('cat', true, e, y);
+        else if (this.edgeHold) this.sendPeek('cat', false, this.edgeHold, y);
+        if (e && !this.edgeHold) play('pop');
+        this.edgeHold = e;
       }
       if (d.kind === 'toy' && d.moved) {
         const t = this.toys.get(d.id!);
@@ -1006,6 +1081,10 @@ export class OverlayEngine {
             this.lastDragSend = now;
             sendLive({ t: 'toy-move', id: t.id, x: x / this.W, y: 0, by: this.me });
           }
+          const e = this.connected && this.partnerId ? this.edgeAt(x) : 0;
+          if (e) this.sendPeek('toy', true, e, y, t.kind);
+          else if (this.edgeHold) this.sendPeek('toy', false, this.edgeHold, y, t.kind);
+          this.edgeHold = e;
         }
       }
       return true;
@@ -1048,7 +1127,20 @@ export class OverlayEngine {
     return { vx: (b.x - a.x) / dt, vy: -(b.y - a.y) / dt };
   }
 
+  /** Send a toy or treat over to the partner's screen. */
+  private throwToy(t: ToyDisplay, dir: 1 | -1) {
+    if (!this.partnerId) return;
+    this.fx.emit('sparkle', t.x, this.groundY - t.y - 10 * this.S, 8, { spread: 2 });
+    play('whoosh');
+    this.goneToys.add(t.id);
+    t.removing = 0.001;
+    ld.patch('toys', t.id, { screen: this.partnerId, x: dir > 0 ? 0.06 : 0.94, at: Date.now(), permanent: false });
+    this.cb.toyThrown?.(t.kind);
+  }
+
   private startCatDrag() {
+    // picked up on the way out: whoever holds it decides
+    this.departing = null;
     this.sim.grab();
   }
 
@@ -1110,6 +1202,14 @@ export class OverlayEngine {
         return;
       }
       const v = this.velocity();
+      const e = this.edgeHold;
+      this.edgeHold = 0;
+      if (e) this.sendPeek('cat', false, e, y);
+      if (e && this.canSendOver()) {
+        // let go at the shared edge: over it goes
+        this.sim.flingOut(e, v.vy);
+        return;
+      }
       this.sim.release(v.vx, v.vy);
       return;
     }
@@ -1125,6 +1225,17 @@ export class OverlayEngine {
       }
       t.dragging = false;
       t.vy = 0;
+      const e = this.edgeHold;
+      this.edgeHold = 0;
+      if (e) this.sendPeek('toy', false, e, y, t.kind);
+      // dropped at a side edge, or thrown hard towards the nearer one: it goes over
+      const v = this.velocity();
+      const toward: 0 | 1 | -1 = Math.abs(v.vx) > 1500 && (v.vx > 0 ? x > this.W * 0.7 : x < this.W * 0.3) ? (v.vx > 0 ? 1 : -1) : 0;
+      const dir = e || toward;
+      if (dir && this.connected && this.partnerId) {
+        this.throwToy(t, dir);
+        return;
+      }
       ld.patch('toys', t.id, { x: Math.min(0.98, Math.max(0.02, x / this.W)) });
     }
   }
@@ -1168,10 +1279,15 @@ export class OverlayEngine {
     // A call that came while it was busy (carried, jumping, bathing).
     if (this.pendingCall) {
       if (nowMs - this.pendingCall > 15_000 || !this.hasCat) this.pendingCall = 0;
-      else if (this.catVisible && !this.sim.gone && !BUSY.includes(this.sim.mode) && this.sim.mode !== 'leave') {
+      else if (this.catVisible && !this.sim.gone && !BUSY.includes(this.sim.mode) && !this.sim.isLeaving && !this.mailTrip) {
         this.pendingCall = 0;
         this.sendCatAway(true);
       }
+    }
+    // On its way over: if something knocked it out of the walk, set off again.
+    if (this.departing) {
+      if (nowMs > this.departing.until || this.sim.gone || !this.catVisible || !this.connected || !this.partnerId) this.departing = null;
+      else if (!this.sim.isLeaving && !BUSY.includes(this.sim.mode)) this.sim.leave(this.departing.dir, this.departing.run);
     }
 
     const want = this.hasCat;
@@ -1179,14 +1295,20 @@ export class OverlayEngine {
       // The cat comes in from the edge the partner's screen is on. On first
       // start it is simply here already.
       if (Date.now() - this.startedAt < 1500 && !this.catHome) this.sim.gone = false;
-      else this.sim.enter(this.catHome?.home === this.me ? this.catHome.from : 'left');
+      else {
+        const h = this.catHome?.home === this.me ? this.catHome : null;
+        // thrown over: it comes flying in, at the height it was held at
+        if (h?.how === 'fling' && Math.abs(Date.now() - h.at) < 20_000) this.sim.enterFlung(h.from, this.lastPeekY);
+        else this.sim.enter(h ? h.from : 'left');
+      }
+      this.peek = null;
       // whatever it carried over comes in with it
       this.carrying = this.catHome?.home === this.me ? this.catHome.carry ?? null : null;
       this.enteredAt = Date.now();
       this.catVisible = true;
-      this.trips.push(Date.now());
+      if (this.catHome?.how !== 'fling') this.trips.push(Date.now()); // being thrown over is not being called
       if (this.connected && Date.now() - this.startedAt > 1500) {
-        this.cb.catTravel?.('arrived');
+        this.cb.catTravel?.(this.catHome?.how === 'fling' && this.catHome.home === this.me ? 'flungIn' : 'arrived');
         setTimeout(() => play('chirp'), 700);
       }
     } else if (!want && this.catVisible && !this.sim.gone && this.sim.mode !== 'leave' && this.sim.mode !== 'held') {
@@ -1216,15 +1338,15 @@ export class OverlayEngine {
       } else if (this.sim.gone) {
         // walked fully off the screen edge
         this.catVisible = false;
-        this.trips.push(Date.now());
+        if (this.sim.exitHow !== 'fling') this.trips.push(Date.now());
         if (want && this.connected && this.partnerId) {
           const side = this.view.x > this.W / 2 ? 'left' : 'right';
-          const rec: CatHome = { home: this.partnerId, from: side, at: Date.now(), by: this.me, carry: this.carrying };
+          const rec: CatHome = { home: this.partnerId, from: side, at: Date.now(), by: this.me, carry: this.carrying, how: this.sim.exitHow };
           this.catHome = rec;
           this.awaitArrive = rec.at;
           this.persistPet(true);
           ld.put('couple', 'cat', rec);
-          this.cb.catTravel?.('left');
+          this.cb.catTravel?.(rec.how === 'fling' ? 'flung' : 'left');
         } else if (want) {
           // nowhere to go (partner went offline on the way): come straight back
           this.sim.enter(this.view.x > this.W / 2 ? 'right' : 'left');
@@ -1358,6 +1480,8 @@ export class OverlayEngine {
       this.drawToy(toy, t);
     }
 
+    this.drawPeek(t);
+
     // cat
     const pose = s.pose;
     const base = pose.split('_')[0];
@@ -1431,6 +1555,7 @@ export class OverlayEngine {
         }
       }
       if (!onWall) this.drawProps(s, a, cx, gy, t);
+      if (this.edgeHold && this.drag) this.drawTag(`Let go: off to ${this.partnerName || 'them'}`, cx, gy - a.h * S - 14 * S, this.edgeHold);
       // wet tint
       if (s.fx === 'drip') {
         ctx.fillStyle = 'rgba(111, 184, 232, 0.18)';
@@ -1708,6 +1833,82 @@ export class OverlayEngine {
   }
 
   /** A little wooden sign planted just beside `edge`, on the `dir` side. */
+  /**
+   * The partner is holding the cat (or a toy) against our shared edge: it pokes
+   * in from that side, wriggling, so you can see it is about to come over.
+   */
+  private drawPeek(t: number) {
+    const p = this.peek;
+    if (!p) return;
+    const now = performance.now();
+    if (now - p.t > 600) {
+      this.peek = null;
+      return;
+    }
+    const ctx = this.ctx;
+    const S = this.S;
+    const k = Math.min(1, (now - p.at0) / 220); // slides in
+    const dir = p.side === 'left' ? 1 : -1;
+    const gy = this.groundY - p.y * this.groundY;
+    if (p.kind) {
+      const im = img(toyPath(p.kind));
+      if (!im) return;
+      const w = im.width * S;
+      const h = im.height * S;
+      const x = p.side === 'left' ? -w + w * 0.55 * k : this.W - w * 0.55 * k;
+      ctx.drawImage(im, Math.round(x), Math.round(gy - h + Math.sin(t * 9) * 2), w, h);
+      return;
+    }
+    if (this.hasCat && this.catVisible) return; // only one cat on screen
+    const pose = 'carry';
+    const a = ANCHORS[pose];
+    if (!a) return;
+    const nc = this.natCtx;
+    nc.setTransform(1, 0, 0, 1, 0, 0);
+    nc.clearRect(0, 0, this.nat.width, this.nat.height);
+    drawCat(nc, Math.floor(t * 1.3) % 5 === 0 ? 'carry_blink' : 'carry_happy', this.worn(), undefined, this.pet.breed);
+    this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
+    this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
+    this.offCtx.imageSmoothingEnabled = false;
+    this.offCtx.drawImage(this.nat, 0, 0, this.nat.width * SUPER, this.nat.height * SUPER);
+    const w = a.w * S;
+    // about half of it shows, leaning in and wriggling
+    const cx = p.side === 'left' ? -w * 0.5 + w * 0.7 * k : this.W + w * 0.5 - w * 0.7 * k;
+    const footY = a.foot + 1;
+    const piv = (footY - 24) * S;
+    ctx.save();
+    ctx.translate(cx, gy - piv);
+    ctx.rotate(dir * (0.18 + Math.sin(t * 7) * 0.08));
+    ctx.translate(0, piv);
+    ctx.scale((dir < 0 ? -1 : 1) * S, S);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(this.off, -Math.round(a.w / 2), -footY, this.off.width / SUPER, this.off.height / SUPER);
+    ctx.imageSmoothingEnabled = false;
+    ctx.restore();
+    if (Math.random() < 0.04) this.fx.emit('heart', p.side === 'left' ? w * 0.4 : this.W - w * 0.4, gy - 40 * S, 1, { spread: 0.6 });
+  }
+
+  /** A little floating label, kept on screen. */
+  private drawTag(text: string, x: number, y: number, edge: number) {
+    const ctx = this.ctx;
+    const k = this.S / 1.4;
+    ctx.font = `${Math.round(12 * k)}px "Pixelify Sans"`;
+    const bw = Math.round(ctx.measureText(text).width + 14 * k);
+    const bh = Math.round(19 * k);
+    let bx = Math.round(x - bw / 2 - edge * bw * 0.4);
+    bx = Math.max(4, Math.min(this.W - bw - 4, bx));
+    const by = Math.max(4, Math.round(y - bh));
+    ctx.fillStyle = '#2a1438';
+    ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+    ctx.fillStyle = '#ffe9f0';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#2a1438';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx + 7 * k, by + bh / 2 + k);
+    ctx.textBaseline = 'alphabetic';
+  }
+
   private drawSign(text: string, edge: number, dir: number, gy: number, heart: boolean, t = 0): { x: number; y: number; w: number; h: number } {
     const ctx = this.ctx;
     const k = this.S / 1.4;

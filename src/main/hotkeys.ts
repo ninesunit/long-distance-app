@@ -1,6 +1,6 @@
 import { globalShortcut, screen } from 'electron';
 import type { Prefs } from '../shared/types';
-import { broadcast, getOverlay } from './windows';
+import { broadcast, getOverlay, appDisplay } from './windows';
 
 let laserOn = false;
 let laserTimer: NodeJS.Timeout | null = null;
@@ -17,7 +17,7 @@ export function setLaser(on: boolean) {
     const o = getOverlay();
     if (!o || o.isDestroyed()) return;
     const p = screen.getCursorScreenPoint();
-    const b = screen.getPrimaryDisplay().bounds;
+    const b = appDisplay().bounds;
     const key = `${p.x},${p.y}`;
     if (key === last) return;
     last = key;
