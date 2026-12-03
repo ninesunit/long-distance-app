@@ -1,9 +1,12 @@
 // The desktop overlay engine: draws the cat, toys, laser and effects on a
-// transparent full-screen canvas, runs the cat simulation when this computer
-// is the authority, mirrors the partner's simulation otherwise, and handles
-// petting, dragging and throwing.
+// transparent full-screen canvas and handles petting, dragging and throwing.
+//
+// There is one cat per couple, and it lives on one screen at a time. Whoever
+// has it runs it completely locally (it climbs that person's windows). It
+// travels by walking off a screen edge and appearing on the partner's screen
+// from the other side. The store record couple/cat says where it is.
 
-import type { LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
+import type { CatHome, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
 import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef } from '../../lib/sprites';
 import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
@@ -45,6 +48,8 @@ export interface EngineCallbacks {
   toast: (t: { title: string; body?: string; icon?: string; page?: string }) => void;
   catHover: (info: { x: number; y: number; name: string } | null) => void;
   levelUp: (lvl: number) => void;
+  /** The cat left for, or came back from, the partner's screen; or refused a call. */
+  catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy', secs?: number) => void;
 }
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -67,10 +72,15 @@ export class OverlayEngine {
   me = '';
   partnerId: string | null = null;
   connected = false;
-  grabber: string | null = null;
-  private wasAuthority = true;
-  private snap: PetSnap | null = null; // latest snapshot (own or partner's)
-  private view = { x: 300, y: 0 }; // rendered position (eased on follower)
+  private catHome: CatHome | null = null;
+  /** The cat is drawn and simulated on this screen. */
+  catVisible = true;
+  /** Times the cat arrived or left here, to notice being called back and forth. */
+  private trips: number[] = [];
+  private refuseUntil = 0;
+  private startedAt = Date.now();
+  private snap: PetSnap | null = null; // last frame's pose
+  private view = { x: 300, y: 0 }; // rendered position
   pet: PetData = DEFAULT_PET;
   private petRecSeen = false;
   private needs = DEFAULT_PET.needs;
@@ -120,6 +130,7 @@ export class OverlayEngine {
       moveToy: (id, x, final) => this.moveToy(id, x, final),
       feed: (d, xp) => this.feed(d, xp),
       setSleeping: (on) => (this.sleeping = on),
+      canVisit: () => this.connected && !!this.partnerId && Date.now() > this.refuseUntil,
     });
     this.resize();
     this.raf = requestAnimationFrame(this.tick);
@@ -186,24 +197,6 @@ export class OverlayEngine {
     c.t = now;
   }
 
-  /** Where a partner's perched cat should stand on this screen. */
-  private mapHeight(s: PetSnap): { h: number; ledge: string | null } {
-    const G = this.groundY;
-    if (s.perch && s.yh != null) {
-      const want = s.yh * G;
-      const x = s.x * this.W;
-      let best: LedgeView | null = null;
-      for (const l of this.climb ? this.ledgeViews() : []) {
-        if (x < l.x0 - 10 || x > l.x1 + 10) continue;
-        if (!best || Math.abs(l.h - want) < Math.abs(best.h - want)) best = l;
-      }
-      // No window under the cat on this screen: it naps on the taskbar instead.
-      return best ? { h: best.h, ledge: best.id } : { h: 0, ledge: null };
-    }
-    if (s.yh != null && s.yh * G > 40 * this.S) return { h: s.yh * G, ledge: null };
-    return { h: s.y * this.S, ledge: null };
-  }
-
   setScreen(s: ScreenInfo) {
     this.screen = s;
     this.resize();
@@ -217,10 +210,36 @@ export class OverlayEngine {
     this.canvas.style.height = `${this.H}px`;
   }
 
-  get authority(): boolean {
-    if (this.grabber) return this.grabber === this.me;
+  /** Should the cat be on this screen? Alone, offline or not yet decided: yes. */
+  get hasCat(): boolean {
     if (!this.connected || !this.partnerId) return true;
+    if (this.catHome && (this.catHome.home === this.me || this.catHome.home === this.partnerId)) return this.catHome.home === this.me;
     return this.me < this.partnerId;
+  }
+
+  /** Kept for tests: the screen running the cat. */
+  get authority(): boolean {
+    return this.hasCat;
+  }
+
+  setCatHome(rec: Rec<CatHome> | undefined) {
+    this.catHome = rec && !rec.deleted ? rec.data : null;
+  }
+
+  /** Ask the cat to come over from the partner's screen. */
+  callCat() {
+    if (this.hasCat || !this.connected) return;
+    sendLive({ t: 'cat-call', by: this.me });
+  }
+
+  private sendCatAway(run: boolean) {
+    this.sim.leave(undefined, run);
+  }
+
+  private recentTrips() {
+    const now = Date.now();
+    this.trips = this.trips.filter((t) => now - t < 30_000);
+    return this.trips.length;
   }
 
   // ---------------------------------------------------------------------------
@@ -231,7 +250,7 @@ export class OverlayEngine {
     if (!rec) return;
     const prevAcc = this.pet.accessory;
     this.pet = rec.data;
-    if (!this.petRecSeen || rec.origin !== this.me || !this.authority) {
+    if (!this.petRecSeen || rec.origin !== this.me || !this.hasCat) {
       // take the stored needs as truth (partner's write or first load)
       this.needs = currentNeeds(rec.data.needs, Date.now(), false);
     }
@@ -296,7 +315,7 @@ export class OverlayEngine {
   }
 
   private persistPet(force = false) {
-    if (!this.authority) return;
+    if (!this.hasCat || !this.catVisible) return;
     const now = Date.now();
     if (!force && now - this.lastPersist < 60_000 && this.dirtyNeeds === 0) return;
     if (!force && this.dirtyNeeds > 0 && now - this.lastPersist < 4000) return;
@@ -353,22 +372,24 @@ export class OverlayEngine {
 
   onLive(m: LiveMsg) {
     switch (m.t) {
-      case 'pet':
-        if (!this.authority) this.snap = m.s;
-        break;
-      case 'pet-grab':
-        if (m.on) {
-          this.grabber = m.by;
-        } else if (this.grabber === m.by) {
-          this.grabber = null;
+      case 'cat-call': {
+        if (!this.hasCat || !this.catVisible || this.sim.gone || this.sim.mode === 'leave') break;
+        const now = Date.now();
+        if (now < this.refuseUntil || this.recentTrips() >= 3) {
+          // called back and forth: the cat has had enough for a bit
+          if (now >= this.refuseUntil) {
+            this.refuseUntil = now + 30_000;
+            this.sim.refuse();
+            this.cb.catTravel?.('busy');
+          }
+          sendLive({ t: 'cat-refuse', by: this.me, secs: Math.ceil((this.refuseUntil - now) / 1000) });
+          break;
         }
+        this.sendCatAway(true);
         break;
-      case 'pet-act':
-        if (this.authority) {
-          if (m.act === 'pet') this.sim.pet();
-          if (m.act === 'feed') this.feed(m.arg ?? {}, 2);
-        }
-        if (m.act === 'pet') this.burst('heart', 6);
+      }
+      case 'cat-refuse':
+        this.cb.catTravel?.('refused', m.secs);
         break;
       case 'laser':
         if (m.on) {
@@ -394,7 +415,7 @@ export class OverlayEngine {
   }
 
   applyTap(kind: 'think' | 'kiss' | 'hug' | 'boop' | 'goodnight') {
-    if (this.authority) this.sim.react(kind);
+    if (this.hasCat && this.catVisible) this.sim.react(kind);
     const cx = this.view.x;
     const cy = this.groundY - 30 * this.S;
     if (kind === 'think' || kind === 'kiss') this.burst('heart', kind === 'kiss' ? 16 : 10);
@@ -429,8 +450,14 @@ export class OverlayEngine {
     }
   }
 
+  private flashT = 0;
+  laserFlash() {
+    this.flashT = 0.25;
+    if (this.localLaser) this.fx.emit('sparkle', this.localLaser.x, this.localLaser.y, 6, { spread: 1.5 });
+  }
+
   partnerCame() {
-    if (this.authority) this.sim.greet();
+    if (this.hasCat && this.catVisible) this.sim.greet();
     this.burst('heart', 8);
   }
 
@@ -453,6 +480,7 @@ export class OverlayEngine {
   }
 
   private hitCat(x: number, y: number) {
+    if (!this.catVisible || this.sim.gone) return false;
     const b = this.catBox;
     return x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h;
   }
@@ -505,12 +533,6 @@ export class OverlayEngine {
   }
 
   private startCatDrag() {
-    if (!this.authority && this.snap) {
-      const m = this.mapHeight(this.snap);
-      this.sim.adopt(this.snap, this.W, m.h, m.ledge);
-    }
-    this.grabber = this.me;
-    if (this.connected) sendLive({ t: 'pet-grab', on: true, by: this.me });
     this.sim.grab();
   }
 
@@ -539,8 +561,7 @@ export class OverlayEngine {
     if (d.kind === 'cat') {
       if (!d.moved) {
         // a click is a pet
-        if (this.authority) this.sim.pet();
-        else sendLive({ t: 'pet-act', act: 'pet', by: this.me });
+        this.sim.pet();
         this.burst('heart', 6);
         play('heart', 200);
         return;
@@ -572,45 +593,47 @@ export class OverlayEngine {
     this.raf = requestAnimationFrame(this.tick);
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
-    const auth = this.authority;
-    if (auth && !this.wasAuthority && this.snap) {
-      const m = this.mapHeight(this.snap);
-      this.sim.adopt(this.snap, this.W, m.h, m.ledge);
-    }
-    this.wasAuthority = auth;
-    // A partner who vanished mid-grab or mid-hug must not leave the cat stuck.
-    if (!this.connected) {
-      if (this.grabber && this.grabber !== this.me) this.grabber = null;
-      this.partnerHold = false;
+    // A partner who vanished mid-hug must not leave it stuck.
+    if (!this.connected) this.partnerHold = false;
+
+    const want = this.hasCat;
+    if (want && (!this.catVisible || this.sim.gone)) {
+      // The cat comes in from the edge the partner's screen is on. On first
+      // start it is simply here already.
+      if (Date.now() - this.startedAt < 1500 && !this.catHome) this.sim.gone = false;
+      else this.sim.enter(this.catHome?.home === this.me ? this.catHome.from : 'left');
+      this.catVisible = true;
+      this.trips.push(Date.now());
+      if (this.connected && Date.now() - this.startedAt > 1500) this.cb.catTravel?.('arrived');
+    } else if (!want && this.catVisible && !this.sim.gone && this.sim.mode !== 'leave' && this.sim.mode !== 'held') {
+      // The record says the cat is over there (we just reconnected): off it goes.
+      this.sim.leave(undefined, true);
     }
 
-    // release the grab once the thrown cat has settled
-    if (this.grabber === this.me && !this.drag && this.sim.mode !== 'held' && this.sim.mode !== 'fall' && this.sim.mode !== 'land') {
-      this.grabber = null;
-      if (this.connected) sendLive({ t: 'pet-grab', on: false, by: this.me });
-    }
-
-    let s: PetSnap;
-    if (auth) {
+    let s: PetSnap = this.snap ?? this.sim.update(0);
+    if (this.catVisible) {
       s = this.sim.update(dt);
       this.snap = s;
       this.view.x = s.x * this.W;
       this.view.y = this.sim.abs;
-      const moving = ['walk', 'run', 'jump', 'fall', 'held', 'chase', 'play', 'startled', 'land', 'dance', 'greet', 'zoomies', 'stalk', 'crouch'].includes(this.sim.mode);
-      const gap = moving ? 50 : 250;
-      if (this.connected && now - this.lastSnapSend > gap) {
-        this.lastSnapSend = now;
-        sendLive({ t: 'pet', s, seq: this.seq++ });
+      if (this.sim.gone) {
+        // walked fully off the screen edge
+        this.catVisible = false;
+        this.trips.push(Date.now());
+        if (want && this.connected && this.partnerId) {
+          const side = this.view.x > this.W / 2 ? 'left' : 'right';
+          const rec: CatHome = { home: this.partnerId, from: side, at: Date.now(), by: this.me };
+          this.catHome = rec;
+          this.persistPet(true);
+          ld.put('couple', 'cat', rec);
+          this.cb.catTravel?.('left');
+        } else if (want) {
+          // nowhere to go (partner went offline on the way): come straight back
+          this.sim.enter(this.view.x > this.W / 2 ? 'right' : 'left');
+          this.catVisible = true;
+        }
       }
       this.persistPet();
-    } else {
-      s = this.snap ?? this.sim.update(dt);
-      const tx = s.x * this.W;
-      const ty = this.snap ? this.mapHeight(s).h : this.sim.abs;
-      const k = 1 - Math.exp(-dt * 14);
-      this.view.x += (tx - this.view.x) * k;
-      this.view.y += (ty - this.view.y) * k;
-      if (Math.abs(tx - this.view.x) > this.W * 0.3) this.view.x = tx;
     }
 
     this.updateToys(dt);
@@ -670,7 +693,10 @@ export class OverlayEngine {
         if (r < dt * 2.5) this.fx.emit('note', this.view.x + rnd(-20, 20) * S, this.groundY - 50 * S, 1);
         break;
       case 'dust':
-        this.fx.emit('dust', this.view.x, this.groundY - 2, 10, { speed: 1.6 });
+        this.fx.emit('dust', this.view.x, this.groundY - this.view.y - 2, 10, { speed: 1.6 });
+        break;
+      case 'dizzy':
+        if (r < dt * 7) this.fx.emit('star', head.x + Math.cos(performance.now() / 160) * 14 * S, head.y - 6 * S, 1, { speed: 0.4 });
         break;
     }
     if (s.mood === 'love' && r < dt * 4) this.fx.emit('heart', head.x, head.y, 1);
@@ -719,7 +745,8 @@ export class OverlayEngine {
     // cat
     const pose = s.pose;
     const base = pose.split('_')[0];
-    const a = ANCHORS[base];
+    const a = this.catVisible ? ANCHORS[base] : undefined;
+    if (!a) this.catBox = { x: -999, y: -999, w: 0, h: 0 };
     if (a) {
       this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
@@ -884,8 +911,9 @@ export class OverlayEngine {
       ctx.arc(p.x, p.y, 4 * a + 1, 0, Math.PI * 2);
       ctx.fill();
     }
+    this.flashT = Math.max(0, this.flashT - 1 / 60);
     for (const d of dots) {
-      const pulse = 1 + 0.15 * Math.sin(t * 20);
+      const pulse = 1 + 0.15 * Math.sin(t * 20) + (d === this.localLaser ? this.flashT * 3 : 0);
       const g = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, 18 * pulse);
       g.addColorStop(0, 'rgba(255, 80, 80, 0.9)');
       g.addColorStop(0.35, 'rgba(255, 40, 60, 0.45)');

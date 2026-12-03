@@ -17,7 +17,7 @@ import {
 } from '../lib/api';
 import { play, applyVolumes } from '../lib/sfx';
 import { iconPath } from '../lib/sprites';
-import type { GameRec, Note, PetData, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
+import type { CatHome, GameRec, Note, PetData, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
 
 interface ToastItem {
   id: number;
@@ -61,6 +61,8 @@ export default function OverlayApp() {
   const pet = useRecord<PetData>('pet', 'main');
   const { recs: toys } = useCollection<Toy>('toys');
   const player = useRecord<PlayerState>('couple', 'player');
+  const catHome = useRecord<CatHome>('couple', 'cat');
+  const laserRef = useRef(false);
   const interactive = useRef(false);
   const partnerName = id?.partnerName || 'Your partner';
 
@@ -81,12 +83,28 @@ export default function OverlayApp() {
         e.fx.emit('confetti', e.catScreen.x, e.catScreen.top, 60, { spread: 3 });
         setTimeout(() => setLevelUp(null), 4200);
       },
+      catTravel: (ev, secs) => {
+        const name = getIdentity()?.partnerName || 'your partner';
+        const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+        if (ev === 'left') toast({ title: `${cat} went to see ${name}`, body: 'Call it back from the dock any time.', icon: 'cat' });
+        if (ev === 'refused') {
+          play('toggleOff');
+          toast({ title: `${cat} is dizzy from all the running`, body: `Too much back and forth. Try again in ${secs ?? 30} seconds.`, icon: 'cat' });
+        }
+        if (ev === 'busy') toast({ title: `${cat} needs a breather`, body: 'It has been called back and forth too often.', icon: 'cat' });
+      },
     });
     engine.current = e;
     (window as any).__ldEngine = e; // for tests and debugging
     ld.screen().then((s: ScreenInfo) => e.setScreen(s));
     const offScreen = ld.onScreen((s: ScreenInfo) => e.setScreen(s));
-    const offLaser = ld.onLaserCursor((p: { x: number; y: number }) => e.laserCursor(p));
+    // Main streams the cursor while the laser is on; once the overlay gets its own
+    // mouse events (laser mode captures the mouse) those win, as they have no lag.
+    let ownMoveAt = 0;
+    (e as any).__ownMove = () => (ownMoveAt = performance.now());
+    const offLaser = ld.onLaserCursor((p: { x: number; y: number }) => {
+      if (performance.now() - ownMoveAt > 250) e.laserCursor(p);
+    });
     ld.desk().then((d: any) => d && e.setDesk(d));
     const offDesk = ld.onDesk((d: any) => e.setDesk(d));
     // Greet only real arrivals: a connection that blips for a few seconds is not news.
@@ -133,6 +151,7 @@ export default function OverlayApp() {
     applyVolumes();
   }, [prefs]);
   useEffect(() => engine.current?.setPet(pet), [pet]);
+  useEffect(() => engine.current?.setCatHome(catHome), [catHome]);
   useEffect(() => engine.current?.setToys(toys), [toys]);
   useEffect(() => {
     if (engine.current) engine.current.musicOn = !!player?.data.playing;
@@ -190,9 +209,15 @@ export default function OverlayApp() {
     if (!e) return;
     if (m.t === 'laser-local') {
       setLaserOn(m.on);
+      laserRef.current = m.on;
       e.setLocalLaser(m.on);
+      // laser mode: the overlay takes the mouse so the dot can replace the cursor
+      bus({ t: 'overlay-interactive', on: m.on });
+      interactive.current = m.on;
+      document.body.style.cursor = m.on ? 'none' : '';
       play(m.on ? 'laser' : 'toggleOff');
     }
+    if (m.t === 'cat-call-local') e.callCat();
     if (m.t === 'tap-local') e.applyTap(m.kind);
     if (m.t === 'hold-local') {
       e.myHold = m.on;
@@ -307,16 +332,30 @@ export default function OverlayApp() {
     const move = (ev: MouseEvent) => {
       const e = engine.current;
       if (!e) return;
+      if (laserRef.current) {
+        (e as any).__ownMove?.();
+        e.laserCursor({ x: ev.clientX, y: ev.clientY });
+        e.pointerMove(ev.clientX, ev.clientY);
+        document.body.style.cursor = 'none';
+        return;
+      }
       const hit = e.pointerMove(ev.clientX, ev.clientY) || overDom(ev.clientX, ev.clientY);
       setInteractive(hit);
       document.body.style.cursor = hit && !overDom(ev.clientX, ev.clientY) ? 'grab' : '';
     };
     const down = (ev: MouseEvent) => {
+      if (laserRef.current) {
+        // right-click ends laser mode; a left click makes the dot flash
+        if (ev.button === 2) ld.setLaser(false);
+        else engine.current?.laserFlash();
+        return;
+      }
       if (overDom(ev.clientX, ev.clientY)) return;
       engine.current?.pointerDown(ev.clientX, ev.clientY, ev.button);
       document.body.style.cursor = 'grabbing';
     };
     const up = (ev: MouseEvent) => {
+      if (laserRef.current) return;
       engine.current?.pointerUp(ev.clientX, ev.clientY);
       document.body.style.cursor = '';
     };
@@ -475,7 +514,7 @@ export default function OverlayApp() {
       <AnimatePresence>
         {laserOn && (
           <motion.div className="ov-laser-hint" initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}>
-            <span className="laser-dot" /> Laser on. {status?.link === 'connected' ? `Your cursor is a red dot on ${partnerName}'s screen.` : 'The cat is chasing your cursor.'} Press{' '}
+            <span className="laser-dot" /> Laser on. {status?.link === 'connected' ? `Your dot shows on ${partnerName}'s screen too.` : 'Your cursor is the dot.'} Right-click or press{' '}
             <kbd>{prefs.laserHotkey.replace('CommandOrControl', 'Ctrl')}</kbd> to stop.
           </motion.div>
         )}

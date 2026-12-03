@@ -429,3 +429,43 @@
   left: 50%;
   transform: translateX(-50%);
 }
+
+/* ---- call the shared cat over ---------------------------------------------- */
+.dock-call {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 42px;
+  padding: 0 10px 0 6px;
+  margin-left: 6px;
+  border-radius: 14px;
+  border: 2px solid var(--ink);
+  background: var(--butter, #ffe7a3);
+  box-shadow: 0 3px 0 var(--ink);
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dock-call img {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+.dock-call-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.05;
+  text-align: left;
+}
+.dock-call-text b {
+  font-family: var(--font-display);
+  font-size: 14px;
+}
+.dock-call-text i {
+  font-style: normal;
+  font-size: 10px;
+  opacity: 0.7;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

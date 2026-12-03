@@ -197,6 +197,14 @@ export interface Milestone {
 // Live (ephemeral) messages between partners. Never persisted.
 // ---------------------------------------------------------------------------
 
+/** Where the one shared cat is right now (store record couple/cat). */
+export interface CatHome {
+  home: string; // deviceId of the screen the cat is on
+  from: 'left' | 'right'; // edge it walks in from there
+  at: number;
+  by: string;
+}
+
 export interface PetSnap {
   x: number; // normalized centre x (0..1 of work area width)
   y: number; // height above the taskbar in sprite pixels
@@ -232,7 +240,9 @@ export type LiveMsg =
   | { t: 'cam-shot'; by: string; at: number }
   | { t: 'game'; game: string; data: any; by: string }
   | { t: 'presence'; page: string | null; by: string }
-  | { t: 'goodnight'; by: string };
+  | { t: 'goodnight'; by: string }
+  | { t: 'cat-call'; by: string } // "come over here" from the partner without the cat
+  | { t: 'cat-refuse'; by: string; secs: number }; // the cat is too dizzy to come
 
 /** Binary live payload kinds (audio / video frames). */
 export type LiveBinKind = 'walkie-pcm' | 'cam-jpeg';
@@ -335,7 +345,8 @@ export type BusMsg =
   | { t: 'player'; cmd: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'seek' | 'song' | 'shuffle'; arg?: any }
   | { t: 'player-state'; time: number; duration: number; songId: string | null; playing: boolean; level: number }
   | { t: 'walkie-state'; tx: boolean; rx: boolean }
-  | { t: 'update-ready'; version: string };
+  | { t: 'update-ready'; version: string }
+  | { t: 'cat-call-local' };
 
 export interface ImportProgress {
   stage: string;

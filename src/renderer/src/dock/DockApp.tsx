@@ -19,7 +19,7 @@ import { iconPath } from '../lib/sprites';
 import { Player } from './player';
 import { Walkie } from './walkie';
 import { todayKey } from '../lib/time';
-import type { Answer, HubPage, Note, Person, PlayerState, RoomState } from '@shared/types';
+import type { Answer, CatHome, HubPage, Note, PetData, Person, PlayerState, RoomState } from '@shared/types';
 
 const NAV: { id: HubPage; icon: string; label: string }[] = [
   { id: 'cat', icon: 'cat', label: 'Cat' },
@@ -43,6 +43,9 @@ export default function DockApp() {
   const { recs: answers } = useCollection<Answer>('answers');
   const playerRec = useRecord<PlayerState>('couple', 'player');
   const roomRec = useRecord<RoomState>('couple', 'room');
+  const catHome = useRecord<CatHome>('couple', 'cat');
+  const petRec = useRecord<PetData>('pet', 'main');
+  const [calling, setCalling] = useState(0);
   const { recs: songs } = useCollection('songs');
   const [laser, setLaser] = useState(false);
   const [walkieTx, setWalkieTx] = useState(false);
@@ -267,6 +270,38 @@ export default function DockApp() {
           <span className="dock-partner-name">{presence === 'solo' ? 'Pair up' : partnerName}</span>
           {partner?.data.status && presence !== 'solo' && <span className="dock-partner-status">{statusLabel(partner.data.status)}</span>}
         </motion.button>
+        <AnimatePresence initial={false}>
+          {connected && catHome?.data.home && catHome.data.home === id?.partnerId && (
+            <motion.button
+              key="call"
+              className="dock-call"
+              initial={{ opacity: 0, width: 0, scale: 0.6 }}
+              animate={{ opacity: 1, width: 'auto', scale: 1 }}
+              exit={{ opacity: 0, width: 0, scale: 0.6 }}
+              whileHover={{ y: -3 }}
+              whileTap={{ scale: 0.92 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+              title={`${petRec?.data.name ?? 'The cat'} is on ${partnerName}'s screen. Call it over.`}
+              onClick={() => {
+                bus({ t: 'cat-call-local' });
+                play('meow', 0, 'small');
+                setCalling((n) => n + 1);
+              }}
+            >
+              <motion.img
+                key={calling}
+                className="px"
+                src={iconPath('cat')}
+                animate={calling ? { rotate: [0, -14, 12, -6, 0], y: [0, -4, 0] } : {}}
+                transition={{ duration: 0.5 }}
+              />
+              <span className="dock-call-text">
+                <b>Call</b>
+                <i>at {partnerName}'s</i>
+              </span>
+            </motion.button>
+          )}
+        </AnimatePresence>
         <div className="dock-sep" />
         {(presence === 'solo' ? NAV.filter((n) => n.id !== 'letters' && n.id !== 'daily') : NAV).map((n) => (
           <DockIcon

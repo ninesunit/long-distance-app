@@ -123,38 +123,57 @@ async function launch(profile) {
     await ovB.waitForSelector('.ov-toast:has-text("thinking of you")', { timeout: 6000 });
     ok('live "thinking of you" tap shows on partner desktop', true);
 
-    // ---- cat authority: the follower receives snapshots ----
+    // ---- one shared cat: it lives on exactly one screen at a time ----
     const ovA = await A.win('overlay.html');
     await wait(1500);
     await ovA.screenshot({ path: path.join(shots, 'a_overlay.png') });
     await ovB.screenshot({ path: path.join(shots, 'b_overlay.png') });
     ok('overlays render', true);
 
-    // ---- cat hand-off: the follower grabs and throws the cat ----
-    const auth = async (w) => w.evaluate(() => window.__ldEngine.authority);
-    const aAuth = await auth(ovA);
-    const bAuth = await auth(ovB);
-    ok('exactly one computer runs the cat', aAuth !== bAuth, `A=${aAuth} B=${bAuth}`);
-    const [leader, follower, fName] = aAuth ? [ovA, ovB, 'B'] : [ovB, ovA, 'A'];
-    const box = await follower.evaluate(() => {
-      const e = window.__ldEngine;
-      return { x: e.catScreen.x, top: e.catScreen.top, ground: e.catScreen.ground };
+    const vis = async (w) => w.evaluate(() => window.__ldEngine.catVisible && !window.__ldEngine.sim.gone);
+    const catDiag = (w) => w.evaluate(() => { const e = window.__ldEngine; return JSON.stringify({ me: e.me, partner: e.partnerId, conn: e.connected, has: e.hasCat, vis: e.catVisible, gone: e.sim.gone, mode: e.sim.mode, x: Math.round(e.sim.x), home: e['catHome'] }); });
+    await until(async () => (await vis(ovA)) !== (await vis(ovB)), 15000, 'one cat').catch(async (err) => {
+      console.log('  A', await catDiag(ovA));
+      console.log('  B', await catDiag(ovB));
+      throw err;
     });
-    const cx = box.x, cy = (box.top + box.ground) / 2;
-    await follower.mouse.move(cx, cy);
-    await follower.mouse.down();
-    for (let i = 1; i <= 10; i++) await follower.mouse.move(cx + i * 8, cy - i * 30);
-    await wait(150);
-    ok(`${fName} (follower) takes control while holding the cat`, await auth(follower));
-    const leaderSeesLift = await leader.evaluate(() => window.__ldEngine['view'].y);
-    ok('the other screen sees the cat lifted', leaderSeesLift > 50, `height ${Math.round(leaderSeesLift)}px`);
-    await follower.mouse.move(cx + 140, cy - 330);
-    await follower.mouse.up();
-    await until(async () => (await leader.evaluate(() => window.__ldEngine.authority)) === true, 8000, 'authority returns');
-    ok('control returns to the leader after the cat lands', true);
-    await wait(600);
-    const xs = await Promise.all([ovA, ovB].map((w) => w.evaluate(() => window.__ldEngine['view'].x / window.innerWidth)));
-    ok('cat position agrees on both screens', Math.abs(xs[0] - xs[1]) < 0.05, xs.map((x) => x.toFixed(3)).join(' vs '));
+    ok('the cat is on exactly one screen', true, `A=${await vis(ovA)} B=${await vis(ovB)}`);
+    let [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
+
+    // ---- fling: throw the cat hard, it tumbles, bounces and lands ----
+    await leader.evaluate(() => {
+      const s = window.__ldEngine.sim;
+      s.grab();
+      s.drag(window.innerWidth / 2, 300, 0);
+      s.release(3000, 1600);
+    });
+    await wait(120);
+    const spinning = await leader.evaluate(() => Math.abs(window.__ldEngine.sim.rot) > 0.05 && window.__ldEngine.sim.mode === 'fall');
+    ok('a hard throw makes the cat tumble', spinning);
+    await until(async () => (await leader.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing');
+    ok('the thrown cat bounces off the walls and lands', true);
+
+    // ---- call: the cat walks off one screen and onto the other ----
+    const hops = async (n) => {
+      for (let i = 0; i < n; i++) {
+        [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
+        await follower.evaluate(() => window.__ldEngine.callCat());
+        await until(async () => (await vis(follower)) && !(await vis(leader)), 15000, 'cat hop');
+      }
+    };
+    const t0 = Date.now();
+    await hops(1);
+    ok('calling brings the cat over from the other screen', true, `${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    const home = await follower.evaluate(() => window.ld.get('couple', 'cat'));
+    ok('both computers agree where the cat is', home?.data.home === (await follower.evaluate(() => window.__ldEngine.me)));
+
+    // ---- spam: back and forth too often and it refuses for a while ----
+    await hops(2);
+    [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
+    await follower.evaluate(() => window.__ldEngine.callCat());
+    await follower.waitForSelector('.ov-toast:has-text("dizzy")', { timeout: 8000 });
+    await wait(800);
+    ok('called back and forth too often, the cat refuses for a bit', (await vis(leader)) && (await leader.evaluate(() => window.__ldEngine.sim.mode)) === 'dizzy');
 
     // ---- laser: partner's dot makes the cat chase ----
     await follower.evaluate((by) => {
