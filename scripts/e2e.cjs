@@ -218,13 +218,37 @@ async function launch(profile) {
     await leader.waitForSelector('.ov-found-item', { timeout: 8000 });
     await leader.click('.ov-found-item', { force: true });
     await leader.click('.ov-found-btns .send');
-    await follower.waitForSelector('.ov-parcel-box', { timeout: 15000 });
+    // the cat picks it up, carries it over and sets it down there
+    await follower.waitForSelector('.ov-parcel-box', { timeout: 40000 });
     await wait(1500);
     await follower.click('.ov-parcel-box');
     await follower.waitForSelector('.ov-parcel-card', { timeout: 4000 });
     await follower.click('.ov-parcel-card .send');
     const opened = await follower.evaluate(async () => (await window.ld.list('gifts')).some((g) => g.data.kind === 'trinket' && g.data.openedAt && g.data.from !== g.data.to));
     ok('a trinket the cat found travels to the partner as a parcel', opened);
+
+    // a letter written on the screen without the cat: the cat fetches it and
+    // sets it down on the other desktop, and only then does it count as delivered
+    [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
+    const writerHub = follower === ovA ? hubA : hubB;
+    const writerId = await writerHub.evaluate(() => window.ld.identity());
+    await writerHub.evaluate((me) => window.ld.put('notes', 'e2e-post', { text: 'carried by the cat', by: me, at: Date.now(), paper: 'rose', seenAt: null, deliveredAt: null }), writerId.deviceId);
+    await until(async () => (await leader.evaluate(async () => (await window.ld.get('notes', 'e2e-post'))?.data)) != null, 8000, 'letter synced');
+    const hidden = await leader.evaluate(async () => (await window.ld.get('notes', 'e2e-post')).data.deliveredAt === null);
+    await leader.waitForSelector('.ov-desk-letter', { timeout: 40000 });
+    const delivered = await follower.evaluate(async () => typeof (await window.ld.get('notes', 'e2e-post'))?.data.deliveredAt === 'number');
+    ok('a letter is carried over by the cat and set down on the desktop', hidden && delivered, hidden ? '' : 'was not held back');
+    await leader.click('.ov-desk-letter', { force: true });
+    await until(async () => (await leader.$('.ov-desk-letter')) == null, 5000, 'desk letter opened');
+
+    // food dropped from the computer without the cat lands where the cat is, not here
+    [leader, follower] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
+    const noCatHub = follower === ovA ? hubA : hubB;
+    await noCatHub.evaluate(() => window.ld.bus({ t: 'spawn-toy', kind: 'fish' }));
+    await until(async () => (await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'fish'))), 8000, 'toy on cat screen');
+    await wait(800);
+    const strayHere = await follower.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'fish'));
+    ok('food sent from the other computer only shows where the cat is', !strayHere);
 
     // a focus session that runs out on its own
     await hubA.evaluate(() => window.ld.put('couple', 'focus', { startAt: Date.now() - 25 * 60_000 + 2500, mins: 25, by: 'e2e', state: 'running' }));

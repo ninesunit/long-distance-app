@@ -82,10 +82,16 @@ export interface FocusRec {
 
 /** A parcel: a trinket the cat found, or a link or note, sent to the other person. */
 export interface Gift {
-  kind: 'trinket' | 'link';
+  kind: 'trinket' | 'link' | 'file';
   item?: string; // trinket id (lib/trinkets.ts)
   url?: string;
   text?: string;
+  /** A file sent over: its blob, original name and size in bytes. */
+  blob?: string;
+  name?: string;
+  size?: number;
+  /** null while the cat is still carrying it over; unset on older gifts (delivered). */
+  deliveredAt?: number | null;
   from: string;
   to: string;
   at: number;
@@ -203,6 +209,8 @@ export interface Toy {
   by: string;
   at: number;
   uses?: number;
+  /** The screen it was put down on (the one the cat was on). Permanent ones show on both. */
+  screen?: string;
 }
 
 export interface Note {
@@ -214,6 +222,8 @@ export interface Note {
   openHint?: string | null; // e.g. "Open when you miss me"
   seenAt?: number | null;
   pinned?: boolean;
+  /** null while the cat is still carrying it over; unset on older letters (delivered). */
+  deliveredAt?: number | null;
 }
 
 export interface Photo {
@@ -270,11 +280,15 @@ export interface Milestone {
 // ---------------------------------------------------------------------------
 
 /** Where the one shared cat is right now (store record couple/cat). */
+export type MailKind = 'letter' | 'parcel' | 'file';
+
 export interface CatHome {
   home: string; // deviceId of the screen the cat is on
   from: 'left' | 'right'; // edge it walks in from there
   at: number;
   by: string;
+  /** Something it carries over in its mouth: a letter, parcel or file. */
+  carry?: { col: 'notes' | 'gifts'; id: string; kind?: MailKind } | null;
 }
 
 export interface PetSnap {
@@ -315,7 +329,8 @@ export type LiveMsg =
   | { t: 'presence'; page: string | null; by: string }
   | { t: 'goodnight'; by: string }
   | { t: 'cat-call'; by: string } // "come over here" from the partner without the cat
-  | { t: 'cat-refuse'; by: string; secs: number }; // the cat is too dizzy to come
+  | { t: 'cat-refuse'; by: string; secs: number } // the cat is too dizzy to come
+  | { t: 'cat-arrived'; by: string; at: number }; // the partner's screen got the cat (handshake)
 
 /** Binary live payload kinds (audio / video frames). */
 export type LiveBinKind = 'walkie-pcm' | 'cam-jpeg';

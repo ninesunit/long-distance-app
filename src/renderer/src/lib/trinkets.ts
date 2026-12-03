@@ -181,6 +181,46 @@ export const PARCEL: Trinket = {
   pal: { o: INK, l: '#f2d7a4', L: '#e6c486', d: '#cfa96a', r: '#e0525e' },
 };
 
+/** A sealed letter, carried in the cat's mouth. */
+export const ENVELOPE: Trinket = {
+  id: 'envelope',
+  label: 'letter',
+  rows: [
+    'oooooooooooooo',
+    'owwwwwwwwwwwwo',
+    'odwwwwwwwwwwdo',
+    'owddwwwwwwddwo',
+    'owwwddwwddwwwo',
+    'owwwwwrrwwwwwo',
+    'owwwwrrrrwwwwo',
+    'owwwwwrrwwwwwo',
+    'owwwwwwwwwwwwo',
+    'oooooooooooooo',
+  ],
+  pal: { o: INK, w: '#fff7e6', d: '#e9d6b4', r: '#e0525e' },
+};
+
+/** A file: a page with a folded corner. */
+export const FILE: Trinket = {
+  id: 'file',
+  label: 'file',
+  rows: [
+    'oooooooo....',
+    'owwwwwwoo...',
+    'owwwwwwodo..',
+    'owggggwoddo.',
+    'owwwwwwoooo.',
+    'owggggggwwo.',
+    'owwwwwwwwwo.',
+    'owggggggwwo.',
+    'owwwwwwwwwo.',
+    'owgggggwwwo.',
+    'owwwwwwwwwo.',
+    'ooooooooooo.',
+  ],
+  pal: { o: INK, w: '#eef4ff', d: '#b9c8e6', g: '#8ea2cc' },
+};
+
 export const trinketById = (id: string | undefined) => TRINKETS.find((t) => t.id === id) ?? TRINKETS[0];
 
 const cache = new Map<string, string>();

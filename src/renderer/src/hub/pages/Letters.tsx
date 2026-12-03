@@ -4,7 +4,7 @@ import { ld, uid, useCollection, useIdentity, useNow, useRecord } from '../../li
 import { play } from '../../lib/sfx';
 import { Empty, Icon, PageHeader, Segmented, Toggle } from '../../ui/kit';
 import { ago, countdown, fmtDate, fmtTime } from '../../lib/time';
-import type { HubPage, Note, Person, Rec } from '@shared/types';
+import type { HubPage, Note, Person, PetData, Rec } from '@shared/types';
 
 export const PAPERS: { id: string; label: string; bg: string; line: string; ink: string }[] = [
   { id: 'cream', label: 'Cream', bg: '#fff7e6', line: '#efdcb8', ink: '#2a1438' },
@@ -38,9 +38,13 @@ export default function Letters({ arg }: { arg?: any; go: (p: HubPage, a?: any) 
     }
   }, [arg]);
 
+  const catName = useRecord<PetData>('pet', 'main')?.data.name || 'The cat';
+  // letters for me that the cat has not brought over yet stay a surprise
+  const onTheWay = recs.filter((n) => n.data.by !== me && n.data.deliveredAt === null).length;
   const list = useMemo(() => {
     const s = recs.slice().sort((a, b) => b.data.at - a.data.at);
     return s.filter((n) => {
+      if (n.data.by !== me && n.data.deliveredAt === null) return false;
       const sealed = !!n.data.openAt && n.data.openAt > now;
       if (filter === 'in') return n.data.by !== me;
       if (filter === 'out') return n.data.by === me;
@@ -84,6 +88,12 @@ export default function Letters({ arg }: { arg?: any; go: (p: HubPage, a?: any) 
               { id: 'sealed', label: 'Sealed' },
             ]}
           />
+          {onTheWay > 0 && (
+            <motion.div className="letters-otw" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
+              <Icon name="cat" size={18} />
+              {catName} is bringing {onTheWay > 1 ? `${onTheWay} letters` : 'a letter'} from {partnerName}. Keep an eye on your desktop.
+            </motion.div>
+          )}
           <div className="letter-items">
             <AnimatePresence initial={false}>
               {list.map((n, i) => {
@@ -111,7 +121,9 @@ export default function Letters({ arg }: { arg?: any; go: (p: HubPage, a?: any) 
                     <span className="grow">
                       <span className="letter-item-top">
                         <b>{n.data.by === me ? `To ${partnerName}` : `From ${partnerName}`}</b>
-                        <span className="faint">{ago(n.data.at, now)}</span>
+                        <span className="faint">
+                          {n.data.by === me && n.data.deliveredAt === null ? <span className="chip tiny lav">on its way</span> : null} {ago(n.data.at, now)}
+                        </span>
                       </span>
                       <span className="letter-item-text">{sealed ? n.data.openHint || `Sealed until ${fmtDate(n.data.openAt!)}` : n.data.text}</span>
                     </span>
@@ -265,6 +277,8 @@ function Composer({ me, partnerName, onSent }: { me: string; partnerName: string
         openAt: seal ? new Date(openAt).getTime() : null,
         openHint: seal ? hint.trim() || null : null,
         seenAt: null,
+        // the cat carries it over before it shows up for them
+        deliveredAt: null,
       } satisfies Note);
       onSent(nid);
     }, 700);

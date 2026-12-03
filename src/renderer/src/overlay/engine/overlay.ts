@@ -6,9 +6,9 @@
 // travels by walking off a screen edge and appearing on the partner's screen
 // from the other side. The store record couple/cat says where it is.
 
-import type { CatHome, Condition, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
+import type { CatHome, MailKind, Condition, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
 import { applyLooks } from '../../lib/looks';
-import { randomTrinket } from '../../lib/trinkets';
+import { ENVELOPE, FILE, PARCEL, randomTrinket, trinketUrl, type Trinket } from '../../lib/trinkets';
 import { favouriteOf } from '../../lib/couple';
 import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor } from '../../lib/sprites';
 import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
@@ -47,14 +47,47 @@ const SUPER = 4;
 /** Base cat scale (screen px per sprite px) at 100% size. */
 const BASE_SCALE = 1.4;
 
+/** How long the partner can drop out before the cat counts as here for good. */
+const OFFLINE_GRACE = 30_000;
+/** Modes the cat cannot leave from right away (it goes as soon as they end). */
+const BUSY = ['held', 'fall', 'jump', 'land', 'bath', 'wet', 'shake', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'];
+
+/** Letters, parcels and files the cat still has to carry. 'out' = from this person. */
+export interface MailItem {
+  col: 'notes' | 'gifts';
+  id: string;
+  kind: MailKind;
+  dir: 'in' | 'out';
+}
+
+const mailImgs = new Map<MailKind, HTMLImageElement>();
+function mailImg(kind: MailKind): HTMLImageElement | null {
+  let im = mailImgs.get(kind);
+  if (!im) {
+    const t: Trinket = kind === 'letter' ? ENVELOPE : kind === 'file' ? FILE : PARCEL;
+    im = new Image();
+    im.src = trinketUrl(t, 1);
+    mailImgs.set(kind, im);
+  }
+  return im.complete && im.naturalWidth ? im : null;
+}
+
 export interface EngineCallbacks {
   toast: (t: { title: string; body?: string; icon?: string; page?: string }) => void;
   catHover: (info: { x: number; y: number; name: string } | null) => void;
   levelUp: (lvl: number) => void;
   /** The cat left for, or came back from, the partner's screen; or refused a call. */
-  catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy', secs?: number) => void;
+  catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy' | 'lost' | 'nocome', secs?: number) => void;
   /** The cat found a trinket and dropped it at x. */
   foundGift?: (item: string, x: number) => void;
+  /** The cat set down mail it brought over, at x. */
+  mailDrop?: (item: { col: 'notes' | 'gifts'; id: string; kind?: MailKind }, x: number) => void;
+  /** The cat picked up outgoing mail and is off with it. */
+  mailPicked?: (item: MailItem) => void;
+  /** Right-click on the cat: show the little care menu at (x, y). */
+  catMenu?: (at: { x: number; y: number }) => void;
+  /** The "hug them?" sign was clicked. */
+  hugSign?: () => void;
   /** Its favourite person changed (deviceId). */
   favourite?: (who: string) => void;
   /** A nudge happened (for a toast). */
@@ -105,6 +138,20 @@ export class OverlayEngine {
   musicOn = false;
   /** The partner's status flag: the cat dresses and behaves to match. */
   partnerFlag: string | null = null;
+  /** This person's own status: the cat joins in with whatever they are doing. */
+  myFlag: string | null = null;
+  partnerName = '';
+  /** Their "Need hugs" was answered from this screen (hide the sign). */
+  hugAnswered = false;
+  /** What the cat has in its mouth right now (a letter, a parcel). */
+  carrying: CatHome['carry'] = null;
+  /** Mail still to carry, set by the app. */
+  mail: MailItem[] = [];
+  private pickup: { item: MailItem; x: number; since: number } | null = null;
+  private mailTrip: { item: MailItem; side: 'left' | 'right'; backAt: number } | null = null;
+  private enteredAt = 0;
+  private leaveAt = 0;
+  private signBox: { x: number; y: number; w: number; h: number } | null = null;
   weather: 'cold' | 'rain' | 'hot' | null = null;
   /** A shared focus session is running. */
   focus = false;
@@ -113,7 +160,11 @@ export class OverlayEngine {
   private lastTrinket = localStorage.getItem('ld-gift-last') ?? undefined;
   private activeSince = Date.now();
   private lastBreak = 0;
-  private lastConnectedAt = Date.now();
+  private lastConnectedAt = Date.now() - OFFLINE_GRACE + 8000; // 8 s at start to find the partner
+  private callAt = 0;
+  private pendingCall = 0;
+  private awaitArrive = 0;
+  private lastAck = 0;
   myHold = false;
   partnerHold = false;
   private togetherT = 0;
@@ -178,7 +229,7 @@ export class OverlayEngine {
       chonk: () => this.chonk,
       focus: () => this.focus,
       weather: () => this.weather,
-      flag: () => this.partnerFlag,
+      flag: () => this.myFlag,
       visitBias: () => {
         const f = this.favourite();
         return f === this.me ? 0.4 : f && f === this.partnerId ? 2.5 : 1;
@@ -264,7 +315,10 @@ export class OverlayEngine {
 
   /** Should the cat be on this screen? Alone, offline or not yet decided: yes. */
   get hasCat(): boolean {
-    if (!this.connected || !this.partnerId) return true;
+    if (!this.partnerId) return true;
+    // offline for a while: the cat is always here. A short dropout keeps it
+    // where it was, so a flaky connection does not make it pop up on both.
+    if (!this.connected && Date.now() - this.lastConnectedAt > OFFLINE_GRACE) return true;
     if (this.catHome && (this.catHome.home === this.me || this.catHome.home === this.partnerId)) return this.catHome.home === this.me;
     return this.me < this.partnerId;
   }
@@ -276,11 +330,18 @@ export class OverlayEngine {
 
   setCatHome(rec: Rec<CatHome> | undefined) {
     this.catHome = rec && !rec.deleted ? rec.data : null;
+    // tell the other screen the cat got here, so it does not send a search party
+    const h = this.catHome;
+    if (h && h.home === this.me && h.by !== this.me && h.at !== this.lastAck && this.connected) {
+      this.lastAck = h.at;
+      sendLive({ t: 'cat-arrived', by: this.me, at: h.at });
+    }
   }
 
   /** Ask the cat to come over from the partner's screen. */
   callCat() {
     if (this.hasCat || !this.connected) return;
+    this.callAt = Date.now();
     sendLive({ t: 'cat-call', by: this.me });
   }
 
@@ -339,6 +400,8 @@ export class OverlayEngine {
     const now = Date.now();
     const seen = new Set<string>();
     for (const r of recs) {
+      // food and toys stay on the screen they were put down on
+      if (!r.data.permanent && r.data.screen && r.data.screen !== this.me) continue;
       seen.add(r.id);
       const ex = this.toys.get(r.id);
       const tx = r.data.x * this.W;
@@ -362,10 +425,16 @@ export class OverlayEngine {
         });
         if (fresh) {
           play('pop');
-          const fav = this.sim.favouriteFood();
-          if (fav === r.data.kind && this.hasCat && this.catVisible) {
-            this.sim.excited(tx, r.id);
-            this.fx.emit('heart', this.view.x, this.groundY - this.view.y - 40 * this.S, 8, { spread: 2 });
+          if (this.hasCat && this.catVisible) {
+            const id = r.id;
+            const fav = this.sim.favouriteFood() === r.data.kind;
+            // a beat later, so the toy has landed before the cat turns to it
+            setTimeout(() => {
+              if (fav) {
+                this.sim.excited(tx, id);
+                this.fx.emit('heart', this.view.x, this.groundY - this.view.y - 40 * this.S, 8, { spread: 2 });
+              } else this.sim.noticeToy(id);
+            }, 450);
           }
         }
       }
@@ -491,7 +560,7 @@ export class OverlayEngine {
 
   private spawnToyAt(kind: ToyKind, x: number): string {
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const rec: Toy = { kind, x: Math.min(0.95, Math.max(0.05, x / this.W)), y: 0, permanent: false, by: this.me || 'cat', at: Date.now() };
+    const rec: Toy = { kind, x: Math.min(0.95, Math.max(0.05, x / this.W)), y: 0, permanent: false, by: this.me || 'cat', at: Date.now(), screen: this.me || undefined };
     ld.put('toys', id, rec);
     // show it straight away, rolling out from the dock
     this.toys.set(id, { id, kind, x, tx: x, y: 30 * this.S, vy: 200, pop: 0, rec, dragging: false, removing: 0 });
@@ -542,6 +611,11 @@ export class OverlayEngine {
     switch (m.t) {
       case 'cat-call': {
         if (!this.hasCat || !this.catVisible || this.sim.gone || this.sim.mode === 'leave') break;
+        // being carried, mid-jump or in the bath: it comes as soon as it can
+        if (BUSY.includes(this.sim.mode)) {
+          this.pendingCall = Date.now();
+          break;
+        }
         const now = Date.now();
         if (now < this.refuseUntil || this.recentTrips() >= 3) {
           // called back and forth: the cat has had enough for a bit
@@ -557,10 +631,15 @@ export class OverlayEngine {
         break;
       }
       case 'cat-refuse':
+        this.callAt = 0;
         this.cb.catTravel?.('refused', m.secs);
         break;
+      case 'cat-arrived':
+        if (this.catHome && this.catHome.at === m.at) this.awaitArrive = 0;
+        break;
       case 'laser':
-        if (m.on) {
+        // their dot only matters where the cat is
+        if (m.on && this.hasCat) {
           this.remoteLaser = { x: m.x * this.W, y: m.y * this.H, t: performance.now() };
           this.laserTrail.push({ x: this.remoteLaser.x, y: this.remoteLaser.y, t: performance.now() });
         } else this.remoteLaser = null;
@@ -581,6 +660,166 @@ export class OverlayEngine {
         this.applyTap('goodnight');
         break;
     }
+  }
+
+  /** Brushed by you: a little cleaner, very happy, purring. */
+  brush() {
+    if (!this.hasCat || !this.catVisible) return;
+    this.cond.dirt = Math.max(0, this.cond.dirt - 18);
+    this.clampCond();
+    this.sim.stroke();
+    this.feed({ happiness: 6 }, 3);
+    this.credit(this.me, 2);
+    for (let i = 0; i < 3; i++) setTimeout(() => this.fx.emit('sparkle', this.view.x + rnd(-24, 24) * this.S, this.groundY - this.view.y - rnd(10, 40) * this.S, 4, { spread: 1 }), i * 220);
+    play('purr', 600, 1.6);
+    this.persistPet(true);
+  }
+
+  /** Called from the care menu. */
+  petCat() {
+    if (!this.hasCat || !this.catVisible) return;
+    this.sim.pet();
+    this.burst('heart', 6);
+    play('heart', 200);
+  }
+
+  trick() {
+    if (!this.hasCat || !this.catVisible) return;
+    this.sim.trick();
+    this.burst('sparkle', 8);
+  }
+
+  nap() {
+    if (!this.hasCat || !this.catVisible) return;
+    this.sim.napNow();
+  }
+
+  // ---------------------------------------------------------------------------
+  // the cat as the postie
+  // ---------------------------------------------------------------------------
+
+  setMail(items: MailItem[]) {
+    this.mail = items;
+    if (this.pickup && !items.some((i) => i.id === this.pickup!.item.id)) this.pickup = null;
+  }
+
+  private mailFor(c: { col: string; id: string } | null | undefined) {
+    return c ? this.mail.find((i) => i.col === c.col && i.id === c.id) : undefined;
+  }
+
+  private tickMail() {
+    const now = Date.now();
+    // coming back from fetching the mail
+    if (this.mailTrip?.backAt && now > this.mailTrip.backAt) {
+      const t = this.mailTrip;
+      this.mailTrip = null;
+      if (this.hasCat) {
+        this.sim.enter(t.side);
+        this.catVisible = true;
+        this.enteredAt = now;
+        this.carrying = { col: t.item.col, id: t.item.id, kind: t.item.kind };
+        play('paw');
+      }
+      return;
+    }
+    if (!this.hasCat || !this.catVisible || this.sim.gone || this.mailTrip) return;
+    const m = this.sim.mode;
+    const free = !BUSY.includes(m) && m !== 'leave' && !this.sim.isEntering && m !== 'chase';
+    if (this.leaveAt && now > this.leaveAt && free) {
+      this.leaveAt = 0;
+      if (this.connected && this.partnerId) this.sendCatAway(true);
+      return;
+    }
+    if (this.carrying) {
+      const it = this.mailFor(this.carrying);
+      if (!it) {
+        // already delivered some other way: nothing to carry any more
+        if (now - this.enteredAt > 1500) this.carrying = null;
+        return;
+      }
+      if (it.dir === 'in' && free && (m === 'greet' || now - this.enteredAt > 3500)) return this.dropMail();
+      if (it.dir === 'out' && free && !this.leaveAt && this.connected && this.partnerId && now > this.refuseUntil) this.leaveAt = now + 400;
+      return;
+    }
+    // picking up outgoing mail
+    if (this.pickup) {
+      const p = this.pickup;
+      const near = Math.abs(this.sim.x - p.x) < this.sim.catW * 0.7;
+      if ((near && (m === 'sniff' || m === 'idle' || m === 'sit')) || now - p.since > 12_000) {
+        this.pickup = null;
+        this.carrying = { col: p.item.col, id: p.item.id, kind: p.item.kind };
+        play('paper');
+        this.fx.emit('sparkle', p.x, this.groundY - 10 * this.S, 6, { spread: 1.2 });
+        this.cb.mailPicked?.(p.item);
+        this.leaveAt = now + 700;
+      } else if (free && m !== 'walk' && m !== 'run' && m !== 'sniff' && now - p.since > 1200) this.sim.goSniff(p.x);
+      return;
+    }
+    if (!free || now - this.enteredAt < 2500) return;
+    const out = this.connected && this.partnerId && now > this.refuseUntil ? this.mail.find((i) => i.dir === 'out') : undefined;
+    if (out) {
+      const dir = this.sim.x > this.W / 2 ? -1 : 1;
+      const x = Math.max(60, Math.min(this.W - 60, this.view.x + dir * 150 * this.S));
+      this.pickup = { item: out, x, since: now };
+      play('pop');
+      setTimeout(() => this.pickup?.item === out && this.sim.goSniff(x), 500);
+      return;
+    }
+    const inc = this.mail.find((i) => i.dir === 'in');
+    if (inc && !['sleep', 'nap', 'eat', 'drink'].includes(m)) {
+      // trot off the edge, and come back with it
+      const right = this.sim.x > this.W / 2;
+      this.mailTrip = { item: inc, side: right ? 'right' : 'left', backAt: 0 };
+      this.sim.leave(right ? 1 : -1, true);
+    }
+  }
+
+  private dropMail() {
+    const c = this.carrying;
+    if (!c) return;
+    this.carrying = null;
+    const S = this.S;
+    const x = Math.max(80, Math.min(this.W - 80, this.view.x + this.sim.facing * 46 * S));
+    play('deliver');
+    this.fx.emit('sparkle', x, this.groundY - 14 * S, 10, { spread: 1.6 });
+    this.sim.react('kiss');
+    this.cb.mailDrop?.(c, x);
+  }
+
+  private drawMail(t: number) {
+    const ctx = this.ctx;
+    const S = this.S;
+    if (this.pickup) {
+      const im = mailImg(this.pickup.item.kind);
+      if (im) {
+        const age = (Date.now() - this.pickup.since) / 1000;
+        const fall = Math.max(0, 1 - age / 0.45);
+        const w = im.width * S * 1.25;
+        const h = im.height * S * 1.25;
+        const y = this.groundY - h - fall * fall * 160 * S + Math.sin(t * 3) * 1.5;
+        ctx.drawImage(im, Math.round(this.pickup.x - w / 2), Math.round(y), w, h);
+      }
+    }
+  }
+
+  /** The mail drawn in the cat's mouth, after the cat itself. */
+  private drawCarry(a: Anchor, cx: number, gy: number, footY: number, flip: boolean, bsx: number, bsy: number) {
+    const c = this.carrying;
+    if (!c) return;
+    const im = mailImg(c.kind ?? this.mailFor(c)?.kind ?? 'letter');
+    if (!im) return;
+    const S = this.S;
+    const face = a.face ?? [a.w * 0.7, a.h * 0.35];
+    const fx = (face[0] - Math.round(a.w / 2) + 8) * (flip ? -1 : 1);
+    const mx = cx + fx * S * bsx;
+    const my = gy - (footY - face[1] - 9) * S * bsy;
+    const w = im.width * S * 0.62;
+    const h = im.height * S * 0.62;
+    this.ctx.save();
+    this.ctx.translate(mx, my);
+    this.ctx.rotate((flip ? -1 : 1) * 0.18);
+    this.ctx.drawImage(im, -w * 0.3, -h * 0.3, w, h);
+    this.ctx.restore();
   }
 
   applyTap(kind: 'think' | 'kiss' | 'hug' | 'boop' | 'goodnight') {
@@ -605,6 +844,7 @@ export class OverlayEngine {
   setLocalLaser(on: boolean) {
     if (!on) {
       this.localLaser = null;
+      this.laserRemoteOn = false;
       sendLive({ t: 'laser', on: false, x: 0, y: 0, by: this.me });
     }
   }
@@ -612,11 +852,22 @@ export class OverlayEngine {
   laserCursor(p: { x: number; y: number }) {
     this.localLaser = { x: p.x, y: p.y };
     this.laserTrail.push({ x: p.x, y: p.y, t: performance.now() });
+    // the dot only shows on the partner's screen while the cat is over there
+    const remote = !this.hasCat && this.connected;
     const now = performance.now();
-    if (now - this.lastLaserSend > 33) {
+    if (remote && now - this.lastLaserSend > 33) {
       this.lastLaserSend = now;
+      this.laserRemoteOn = true;
       sendLive({ t: 'laser', on: true, x: p.x / this.W, y: p.y / this.H, by: this.me });
+    } else if (!remote && this.laserRemoteOn) {
+      this.laserRemoteOn = false;
+      sendLive({ t: 'laser', on: false, x: 0, y: 0, by: this.me });
     }
+  }
+  private laserRemoteOn = false;
+  /** True when this laser is steering the cat on the partner's screen. */
+  get laserIsRemote() {
+    return this.laserRemoteOn;
   }
 
   private flashT = 0;
@@ -681,8 +932,9 @@ export class OverlayEngine {
 
   /** What it wears right now: status flags and focus sessions win over the outfit. */
   private worn(): string | null {
-    if (this.focus || this.partnerFlag === 'studying') return 'glasses';
-    if (this.partnerFlag === 'gaming') return 'headphones';
+    const f = this.myFlag ?? this.partnerFlag;
+    if (this.focus || f === 'studying') return 'glasses';
+    if (f === 'gaming') return 'headphones';
     return this.pet.accessory;
   }
 
@@ -764,7 +1016,7 @@ export class OverlayEngine {
       this.hoverCat = overCat;
       this.cb.catHover(overCat ? { x: this.view.x, y: this.catBox.y, name: this.pet.name } : null);
     }
-    return overCat || !!this.hitToy(x, y);
+    return overCat || !!this.hitToy(x, y) || this.hitSign(x, y);
   }
 
   /** Slow back-and-forth over the head is a stroke; it makes the cat purr. */
@@ -802,11 +1054,23 @@ export class OverlayEngine {
 
   pointerDown(x: number, y: number, button: number) {
     if (button === 2) {
+      if (this.hitCat(x, y)) {
+        this.cb.catMenu?.({ x: this.view.x, y: this.catBox.y });
+        return;
+      }
       const t = this.hitToy(x, y);
       if (t) {
         play('pop');
         this.removeToy(t.id, false);
       }
+      return;
+    }
+    if (this.hitSign(x, y)) {
+      this.hugAnswered = true;
+      this.signBox = null;
+      this.cb.hugSign?.();
+      if (this.hasCat && this.catVisible) this.sim.react('hug');
+      this.burst('heart', 12);
       return;
     }
     if (this.hitCat(x, y)) {
@@ -824,8 +1088,15 @@ export class OverlayEngine {
     if (!d) return;
     if (d.kind === 'cat') {
       if (!d.moved) {
-        // a click is a pet; a flurry of clicks gets swatted at
+        // a click is a pet; a double click is a trick; a flurry gets swatted at
         const now = performance.now();
+        const last = this.clicks[this.clicks.length - 1] ?? 0;
+        if (now - last < 320 && this.clicks.length < 3) {
+          this.clicks.push(now);
+          this.sim.trick();
+          this.burst('sparkle', 8);
+          return;
+        }
         this.clicks = this.clicks.filter((t) => now - t < 1600);
         this.clicks.push(now);
         if (this.clicks.length >= 4) {
@@ -849,6 +1120,7 @@ export class OverlayEngine {
         // click a toy: the cat comes over to look
         t.pop = 0.6;
         play('boop');
+        if (this.hasCat && this.catVisible && !this.sim.noticeToy(t.id)) this.sim.react('boop');
         return;
       }
       t.dragging = false;
@@ -868,24 +1140,55 @@ export class OverlayEngine {
     // A partner who vanished mid-hug must not leave it stuck.
     if (!this.connected) this.partnerHold = false;
 
-    // The partner has been offline for a minute: the cat is ours now, so it
+    // The partner has been offline for a while: the cat is ours now, so it
     // stays here when they come back instead of walking straight off.
-    if (this.connected) this.lastConnectedAt = Date.now();
-    else if (this.partnerId && this.catHome && this.catHome.home !== this.me && this.catVisible && !this.sim.gone && Date.now() - this.lastConnectedAt > 60_000) {
-      const rec: CatHome = { home: this.me, from: this.catHome.from, at: Date.now(), by: this.me };
+    const nowMs = Date.now();
+    if (this.connected) this.lastConnectedAt = nowMs;
+    else if (this.partnerId && this.catHome && this.catHome.home !== this.me && nowMs - this.lastConnectedAt > OFFLINE_GRACE) {
+      const rec: CatHome = { home: this.me, from: this.catHome.from, at: nowMs, by: this.me, carry: this.catHome.carry ?? null };
       this.catHome = rec;
       ld.put('couple', 'cat', rec);
     }
+    // We sent the cat over, but the other screen never said it arrived: bring it back.
+    if (this.awaitArrive && nowMs - this.awaitArrive > 12_000) {
+      this.awaitArrive = 0;
+      if (this.connected && this.catHome && this.catHome.home === this.partnerId) {
+        const rec: CatHome = { home: this.me, from: this.catHome.from === 'left' ? 'right' : 'left', at: nowMs, by: this.me, carry: this.catHome.carry ?? null };
+        this.catHome = rec;
+        ld.put('couple', 'cat', rec);
+        this.cb.catTravel?.('lost');
+      }
+    }
+    // A call we made: tell the person if the cat never came.
+    if (this.callAt && this.hasCat) this.callAt = 0;
+    if (this.callAt && nowMs - this.callAt > 15_000) {
+      this.callAt = 0;
+      this.cb.catTravel?.('nocome');
+    }
+    // A call that came while it was busy (carried, jumping, bathing).
+    if (this.pendingCall) {
+      if (nowMs - this.pendingCall > 15_000 || !this.hasCat) this.pendingCall = 0;
+      else if (this.catVisible && !this.sim.gone && !BUSY.includes(this.sim.mode) && this.sim.mode !== 'leave') {
+        this.pendingCall = 0;
+        this.sendCatAway(true);
+      }
+    }
 
     const want = this.hasCat;
-    if (want && (!this.catVisible || this.sim.gone)) {
+    if (want && (!this.catVisible || this.sim.gone) && !this.mailTrip) {
       // The cat comes in from the edge the partner's screen is on. On first
       // start it is simply here already.
       if (Date.now() - this.startedAt < 1500 && !this.catHome) this.sim.gone = false;
       else this.sim.enter(this.catHome?.home === this.me ? this.catHome.from : 'left');
+      // whatever it carried over comes in with it
+      this.carrying = this.catHome?.home === this.me ? this.catHome.carry ?? null : null;
+      this.enteredAt = Date.now();
       this.catVisible = true;
       this.trips.push(Date.now());
-      if (this.connected && Date.now() - this.startedAt > 1500) this.cb.catTravel?.('arrived');
+      if (this.connected && Date.now() - this.startedAt > 1500) {
+        this.cb.catTravel?.('arrived');
+        setTimeout(() => play('chirp'), 700);
+      }
     } else if (!want && this.catVisible && !this.sim.gone && this.sim.mode !== 'leave' && this.sim.mode !== 'held') {
       // The record says the cat is over there (we just reconnected): off it goes.
       this.sim.leave(undefined, true);
@@ -906,14 +1209,19 @@ export class OverlayEngine {
       if (this.bathPending && !this.sim.gone && this.sim.bath()) this.bathPending = false;
       this.view.x = s.x * this.W;
       this.view.y = this.sim.abs;
-      if (this.sim.gone) {
+      if (this.sim.gone && this.mailTrip) {
+        // popped out to fetch the mail: back in a moment, with it
+        this.catVisible = false;
+        if (!this.mailTrip.backAt) this.mailTrip.backAt = Date.now() + 2600;
+      } else if (this.sim.gone) {
         // walked fully off the screen edge
         this.catVisible = false;
         this.trips.push(Date.now());
         if (want && this.connected && this.partnerId) {
           const side = this.view.x > this.W / 2 ? 'left' : 'right';
-          const rec: CatHome = { home: this.partnerId, from: side, at: Date.now(), by: this.me };
+          const rec: CatHome = { home: this.partnerId, from: side, at: Date.now(), by: this.me, carry: this.carrying };
           this.catHome = rec;
+          this.awaitArrive = rec.at;
           this.persistPet(true);
           ld.put('couple', 'cat', rec);
           this.cb.catTravel?.('left');
@@ -926,6 +1234,7 @@ export class OverlayEngine {
       this.persistPet();
     }
 
+    this.tickMail();
     this.updateToys(dt);
     this.emitPoseFx(s, dt);
     this.fx.update(dt);
@@ -1041,6 +1350,8 @@ export class OverlayEngine {
       ctx.fillRect(0, 0, this.W, this.H);
     }
 
+    this.drawMail(t);
+
     // toys (behind the cat)
     const boxId = s.fx?.startsWith('box:') ? s.fx.slice(4) : '';
     for (const toy of this.toys.values()) {
@@ -1081,8 +1392,16 @@ export class OverlayEngine {
         ctx.ellipse(cx, this.groundY - surf - 1, shadowW, 3 * S * 0.6, 0, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.translate(cx, gy);
-      ctx.rotate(s.rot);
+      if (s.mode === 'held') {
+        // a carried cat swings from the shoulders, where it is held
+        const piv = (footY - 24) * S;
+        ctx.translate(cx, gy - piv);
+        ctx.rotate(s.rot);
+        ctx.translate(0, piv);
+      } else {
+        ctx.translate(cx, gy);
+        ctx.rotate(s.rot);
+      }
       ctx.scale((s.flip ? -1 : 1) * S * bsx, S * bsy);
       if (boxId) {
         // sitting inside the box: only the top half shows
@@ -1096,6 +1415,7 @@ export class OverlayEngine {
       ctx.drawImage(this.off, -Math.round(a.w / 2), -footY, this.off.width / SUPER, this.off.height / SUPER);
       ctx.imageSmoothingEnabled = false;
       ctx.restore();
+      if (s.mode !== 'held' && !onWall) this.drawCarry(a, cx, gy, footY, !!s.flip, bsx, bsy);
       const w = a.w * S * s.sx;
       const h = a.h * S * s.sy;
       if (onWall) {
@@ -1199,7 +1519,7 @@ export class OverlayEngine {
       const tmp = this.earTmp ?? (this.earTmp = document.createElement('canvas'));
       tmp.width = rw;
       tmp.height = rh;
-      tmp.getContext('2d')!.putImageData(piece, 0, 0);
+      tmp.getContext('2d', { willReadFrequently: true })!.putImageData(piece, 0, 0);
       c.drawImage(tmp, rx + dir, ry + 1);
     }
 
@@ -1259,7 +1579,7 @@ export class OverlayEngine {
       const tmp = this.eyeTmp ?? (this.eyeTmp = document.createElement('canvas'));
       tmp.width = w;
       tmp.height = h;
-      tmp.getContext('2d')!.putImageData(eye, 0, 0);
+      tmp.getContext('2d', { willReadFrequently: true })!.putImageData(eye, 0, 0);
       c.drawImage(tmp, rx + x0 + dx, ry + y0 + dy);
     }
   }
@@ -1348,8 +1668,9 @@ export class OverlayEngine {
    * partner's status flag. They stay planted while it sits, and go when it moves.
    */
   private drawProps(s: PetSnap, a: Anchor, cx: number, gy: number, t: number) {
-    const settled = ['sit', 'idle', 'loaf', 'sleep', 'nap', 'beg', 'focus', 'groom', 'purr', 'shiver', 'flop', 'happy'].includes(s.mode ?? '');
-    if (!settled) return;
+    this.signBox = null;
+    const settled = ['sit', 'idle', 'loaf', 'sleep', 'nap', 'beg', 'focus', 'groom', 'purr', 'shiver', 'flop', 'happy', 'wait', 'stand'].includes(s.mode ?? '');
+    if (!settled || this.view.y > 4) return;
     const ctx = this.ctx;
     const S = this.S;
     const back = s.flip ? 1 : -1; // behind the cat
@@ -1369,19 +1690,25 @@ export class OverlayEngine {
       }
       return;
     }
-    const flag = this.partnerFlag;
-    if (flag === 'eating') {
+    if (this.myFlag === 'eating' || this.partnerFlag === 'eating') {
       const im = img(toyPath('sushi'));
       if (im) {
         const w = im.width * S * 0.6;
         const h = im.height * S * 0.6;
         ctx.drawImage(im, Math.round(cx - back * a.w * S * 0.55 - w / 2), Math.round(gy - h), w, h);
       }
-    } else if (flag === 'hugs' || flag === 'afk') this.drawSign(flag === 'hugs' ? 'hugs?' : 'brb', cx + back * a.w * S * 0.3, back, gy, flag === 'hugs');
+    }
+    // their "Need hugs": a sign that stays on one side (it used to flip with the
+    // cat's facing) until it is clicked to send them a hug
+    if (this.partnerFlag === 'hugs' && !this.hugAnswered) {
+      const side = cx > this.W - 200 * S ? -1 : 1;
+      const name = (this.partnerName || 'them').split(' ')[0].slice(0, 10);
+      this.signBox = this.drawSign(`hug ${name}?`, cx + side * a.w * S * 0.32, side, gy, true, t);
+    }
   }
 
   /** A little wooden sign planted just beside `edge`, on the `dir` side. */
-  private drawSign(text: string, edge: number, dir: number, gy: number, heart: boolean) {
+  private drawSign(text: string, edge: number, dir: number, gy: number, heart: boolean, t = 0): { x: number; y: number; w: number; h: number } {
     const ctx = this.ctx;
     const k = this.S / 1.4;
     ctx.font = `${Math.round(12 * k)}px "Pixelify Sans"`;
@@ -1391,7 +1718,8 @@ export class OverlayEngine {
     const x = edge + dir * (bw / 2 + 6 * k);
     const postH = Math.round(30 * k);
     const bx = Math.round(x - bw / 2);
-    const by = Math.round(gy - postH - bh + 4 * k);
+    // a gentle sway, so it reads as something to click
+    const by = Math.round(gy - postH - bh + 4 * k + Math.sin(t * 2.4) * 1.5 * k);
     ctx.fillStyle = '#2a1438';
     ctx.fillRect(Math.round(x - 3 * k), by + bh - 2, Math.round(6 * k), postH);
     ctx.fillStyle = '#9a6a3f';
@@ -1410,6 +1738,12 @@ export class OverlayEngine {
       const hi = img(iconPath('heart'));
       if (hi) ctx.drawImage(hi, bx + bw - 6 * k - 11 * k, by + (bh - 10 * k) / 2, 11 * k, (hi.height / hi.width) * 11 * k);
     }
+    return { x: bx - 4, y: by - 4, w: bw + 8, h: postH + bh + 4 };
+  }
+
+  private hitSign(x: number, y: number) {
+    const b = this.signBox;
+    return !!b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
   }
 
   private drawLaser(ctx: CanvasRenderingContext2D, t: number) {

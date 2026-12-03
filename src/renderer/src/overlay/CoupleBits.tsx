@@ -5,10 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ld } from '../lib/api';
 import { play } from '../lib/sfx';
-import { iconPath } from '../lib/sprites';
-import { PARCEL, trinketById, trinketUrl } from '../lib/trinkets';
+import { iconPath, toyPath } from '../lib/sprites';
+import { ENVELOPE, FILE, PARCEL, trinketById, trinketUrl } from '../lib/trinkets';
 import { distanceKm, hourIn, hoursApart, timeIn, wxLabel } from '../lib/couple';
-import type { Gift, Person, Rec } from '@shared/types';
+import type { Gift, Note, Person, Rec } from '@shared/types';
 
 // ---------------------------------------------------------------------------
 // Clock and distance sign
@@ -175,6 +175,18 @@ export function Parcel(props: { rec: Rec<Gift>; x: number; ground: number; from:
   const [open, setOpen] = useState(false);
   const left = Math.max(150, Math.min(innerWidth - 150, props.x));
   const t = g.kind === 'trinket' ? trinketById(g.item) : null;
+  const file = g.kind === 'file' && g.blob ? g : null;
+  const [fileState, setFileState] = useState<'idle' | 'saving' | 'saved' | 'waiting'>('idle');
+  const saveFile = async () => {
+    if (!file) return;
+    setFileState('saving');
+    const r = await ld.saveFile(file.blob!, file.name || 'file');
+    if (r === 'missing') setFileState('waiting');
+    else if (r === 'saved') {
+      setFileState('saved');
+      play('success');
+    } else setFileState('idle');
+  };
   const openIt = () => {
     if (open) return;
     setOpen(true);
@@ -201,7 +213,22 @@ export function Parcel(props: { rec: Rec<Gift>; x: number; ground: number; from:
       <AnimatePresence>
         {open && (
           <motion.div className="ov-parcel-card" initial={{ opacity: 0, y: 12, scale: 0.85 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 360, damping: 22 }}>
-            {t ? (
+            {file ? (
+              <>
+                <motion.img className="px ov-parcel-trinket" src={trinketUrl(FILE, 5)} initial={{ rotate: -20, scale: 0.3 }} animate={{ rotate: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 300, damping: 10 }} />
+                <b>A file from {props.from}</b>
+                <span className="ov-parcel-url" title={file.name}>
+                  {file.name} <i>{fmtSize(file.size ?? 0)}</i>
+                </span>
+                {fileState === 'waiting' && <span className="ov-parcel-note">Still coming over. Try again in a moment.</span>}
+                <div className="ov-found-btns">
+                  <button className="send" onClick={saveFile} disabled={fileState === 'saving'}>
+                    {fileState === 'saved' ? 'Saved' : fileState === 'saving' ? 'Saving' : 'Save it'}
+                  </button>
+                  <button onClick={props.onOpened}>Close</button>
+                </div>
+              </>
+            ) : t ? (
               <>
                 <motion.img className="px ov-parcel-trinket" src={trinketUrl(t, 6)} initial={{ rotate: -30, scale: 0.3 }} animate={{ rotate: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 300, damping: 10 }} />
                 <b>A {t.label}</b>
@@ -246,10 +273,102 @@ export function Parcel(props: { rec: Rec<Gift>; x: number; ground: number; from:
       </AnimatePresence>
       {!open && (
         <motion.button className="ov-parcel-box" onClick={openIt} whileHover={{ scale: 1.1, rotate: -4 }} whileTap={{ scale: 0.9 }} title={`From ${props.from}. Click to open`}>
-          <img className="px" src={trinketUrl(PARCEL, 4)} />
+          <img className="px" src={trinketUrl(g.kind === 'file' ? FILE : PARCEL, 4)} />
           <span>from {props.from}</span>
         </motion.button>
       )}
+    </motion.div>
+  );
+}
+
+const fmtSize = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
+
+// ---------------------------------------------------------------------------
+// A letter the cat set down on the desktop
+// ---------------------------------------------------------------------------
+
+export function DeskLetter(props: { rec: Rec<Note>; x: number; ground: number; from: string; onOpen: () => void }) {
+  const n = props.rec.data;
+  const sealed = !!n.openAt && n.openAt > Date.now();
+  const left = Math.max(70, Math.min(innerWidth - 70, props.x));
+  return (
+    <motion.button
+      className="ov-desk-letter"
+      data-hit
+      style={{ left, bottom: innerHeight - props.ground + 2 }}
+      initial={{ opacity: 0, y: -30, rotate: -20, scale: 0.6 }}
+      animate={{ opacity: 1, y: 0, rotate: [-20, 8, -3, 0], scale: 1 }}
+      exit={{ opacity: 0, y: -40, scale: 0.6, rotate: 10 }}
+      transition={{ type: 'spring', stiffness: 220, damping: 13 }}
+      whileHover={{ y: -6, rotate: -4 }}
+      whileTap={{ scale: 0.92 }}
+      onClick={props.onOpen}
+      title={sealed ? `A sealed letter from ${props.from}` : `A letter from ${props.from}. Click to read`}
+    >
+      <motion.img className="px" src={trinketUrl(ENVELOPE, 4)} animate={{ y: [0, -3, 0] }} transition={{ repeat: Infinity, duration: 2, ease: 'easeInOut' }} />
+      <span>{sealed ? 'sealed' : `from ${props.from}`}</span>
+    </motion.button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Right-click on the cat: a little care menu
+// ---------------------------------------------------------------------------
+
+export type CatAction = 'pet' | 'feed' | 'water' | 'play' | 'brush' | 'trick' | 'nap' | 'send';
+
+export function CatMenu(props: { x: number; y: number; catName: string; partnerName: string | null; onAction: (a: CatAction) => void; onClose: () => void }) {
+  const items: { id: CatAction; label: string; src: string }[] = [
+    { id: 'pet', label: 'Pet', src: iconPath('heart') },
+    { id: 'feed', label: 'Feed', src: toyPath('sushi') },
+    { id: 'water', label: 'Water', src: toyPath('milk') },
+    { id: 'play', label: 'Play', src: toyPath('yarn') },
+    { id: 'brush', label: 'Brush', src: iconPath('paw') },
+    { id: 'trick', label: 'Trick', src: iconPath('star') },
+    { id: 'nap', label: 'Nap', src: toyPath('pillow') },
+  ];
+  if (props.partnerName) items.push({ id: 'send', label: `To ${props.partnerName.split(' ')[0].slice(0, 9)}`, src: iconPath('hug') });
+  const leave = useRef<number | null>(null);
+  useEffect(() => {
+    const t = setTimeout(props.onClose, 9000);
+    return () => clearTimeout(t);
+  }, []);
+  const w = 4 * 64 + 16;
+  const left = Math.max(8, Math.min(innerWidth - w - 8, props.x - w / 2));
+  const top = Math.max(8, props.y - (items.length > 4 ? 176 : 112));
+  return (
+    <motion.div
+      className="ov-catmenu"
+      data-hit
+      style={{ left, top, width: w }}
+      initial={{ opacity: 0, y: 10, scale: 0.85 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 6, scale: 0.9 }}
+      transition={{ type: 'spring', stiffness: 460, damping: 26 }}
+      onMouseLeave={() => (leave.current = window.setTimeout(props.onClose, 1400))}
+      onMouseEnter={() => leave.current && clearTimeout(leave.current)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        props.onClose();
+      }}
+    >
+      <b className="ov-catmenu-title">{props.catName}</b>
+      <div className="ov-catmenu-grid">
+        {items.map((it, i) => (
+          <motion.button
+            key={it.id}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.02 * i }}
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.9 }}
+            onClick={() => props.onAction(it.id)}
+          >
+            <img className="px" src={it.src} />
+            <span>{it.label}</span>
+          </motion.button>
+        ))}
+      </div>
     </motion.div>
   );
 }

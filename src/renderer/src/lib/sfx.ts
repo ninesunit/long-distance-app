@@ -338,6 +338,24 @@ export const SFX = {
     sample('./sounds/meow.mp3', rate, 0.6).catch(() => {});
   },
   type: () => tone(vary(1800, 0.15), 0.012, { type: 'square', gain: 0.012 }),
+  // a little rising cat trill ("brrp?")
+  chirp: () => {
+    const f = vary(520, 0.08);
+    tone(f, 0.09, { type: 'triangle', gain: 0.07, to: f * 1.5 });
+    tone(f * 1.35, 0.11, { type: 'sine', gain: 0.05, to: f * 1.9, delay: 0.08 } as any);
+  },
+  // paper picked up in a mouth
+  paper: () => {
+    noise(0.12, { filter: 'highpass', freq: 3000, gain: 0.05, attack: 0.01 });
+    noise(0.1, { filter: 'bandpass', freq: 5200, gain: 0.03, delay: 0.1, attack: 0.01 } as any);
+  },
+  // something set down at your feet, with a tiny bell
+  deliver: () => {
+    tone(vary(220), 0.07, { type: 'sine', gain: 0.12, to: 140 });
+    bell(NOTE(88), { gain: 0.05, delay: 0.08, dur: 0.8 });
+    bell(NOTE(93), { gain: 0.04, delay: 0.18, dur: 0.9 });
+  },
+  paw: () => tone(vary(180, 0.1), 0.04, { type: 'sine', gain: 0.05, to: 120 }),
 };
 
 export type SfxId = keyof typeof SFX;

@@ -110,6 +110,9 @@ export function createOverlay(): BrowserWindow {
   const keepTop = setInterval(() => {
     if (!overlay || overlay.isDestroyed()) return clearInterval(keepTop);
     overlay.setAlwaysOnTop(true, 'screen-saver', 1);
+    // the dock stays above the overlay, so it can be clicked even while the
+    // overlay takes the mouse (laser mode)
+    if (dock && !dock.isDestroyed()) dock.setAlwaysOnTop(true, 'screen-saver', 2);
   }, 1500);
 
   const refit = () => {
@@ -217,7 +220,7 @@ export function createDock(pos: DockPos): BrowserWindow {
     backgroundColor: '#00000000',
     webPreferences: baseWebPrefs(),
   });
-  win.setAlwaysOnTop(true, 'floating');
+  win.setAlwaysOnTop(true, 'screen-saver', 2);
   win.setIgnoreMouseEvents(true, { forward: true });
   // always 100%: its coordinates must match the screen exactly
   win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(1));

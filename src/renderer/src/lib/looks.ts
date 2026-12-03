@@ -60,7 +60,7 @@ function droopEars(c: CanvasRenderingContext2D, a: Anchor) {
     tmp ??= document.createElement('canvas');
     tmp.width = rw;
     tmp.height = rh;
-    tmp.getContext('2d')!.putImageData(piece, 0, 0);
+    tmp.getContext('2d', { willReadFrequently: true })!.putImageData(piece, 0, 0);
     c.drawImage(tmp, rx + dir, ry + 2);
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { OverlayEngine, type ScreenInfo } from './engine/overlay';
 import {
@@ -14,13 +14,15 @@ import {
   blobUrl,
   getCached,
   getIdentity,
+  sendLive,
 } from '../lib/api';
 import { play, applyVolumes } from '../lib/sfx';
 import { iconPath } from '../lib/sprites';
 import { trinketById } from '../lib/trinkets';
 import { flagLabel, myTz, wxFeel } from '../lib/couple';
 import { todayKey } from '../lib/time';
-import { ClockBadge, FoundGift, Parcel, type Found } from './CoupleBits';
+import { CatMenu, ClockBadge, DeskLetter, FoundGift, Parcel, type CatAction, type Found } from './CoupleBits';
+import type { MailItem } from './engine/overlay';
 import type { CatHome, CoupleInfo, DatePlan, FocusRec, GameRec, Gift, Note, PetData, Person, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
 
 interface ToastItem {
@@ -63,6 +65,16 @@ export default function OverlayApp() {
   const [party, setParty] = useState<{ title: string; sub: string } | null>(null);
   const [shownParcels, setShownParcels] = useState<string[]>([]);
   const parcelX = useRef(new Map<string, number>());
+  const deskX = useRef(new Map<string, number>());
+  const deliveredSeen = useRef(new Set<string>());
+  const [catMenu, setCatMenu] = useState<{ x: number; y: number; key: number } | null>(null);
+  const [deskGone, setDeskGone] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('ld-desk-gone') || '[]');
+    } catch {
+      return [];
+    }
+  });
   const id = useIdentity();
   const status = useStatus();
   const [prefs] = usePrefs();
@@ -106,6 +118,8 @@ export default function OverlayApp() {
           play('toggleOff');
           toast({ title: `${cat} is dizzy from all the running`, body: `Too much back and forth. Try again in ${secs ?? 30} seconds.`, icon: 'cat' });
         }
+        if (ev === 'lost') toast({ title: `${cat} came back`, body: `It could not reach ${name}'s screen. The connection may have dropped.`, icon: 'cat' });
+        if (ev === 'nocome') toast({ title: `${cat} did not come`, body: `It may be napping or busy on ${name}'s screen. Try again in a moment.`, icon: 'cat' });
         if (ev === 'busy') toast({ title: `${cat} needs a breather`, body: 'It has been called back and forth too often.', icon: 'cat' });
       },
       favourite: (who) => {
@@ -114,6 +128,32 @@ export default function OverlayApp() {
         const name = getIdentity()?.partnerName || 'your partner';
         play(mine ? 'levelUp' : 'notify');
         toast({ title: mine ? `You are ${cat}'s favourite now` : `${cat}'s favourite is ${name} now`, body: mine ? 'All that care paid off. Keep it up, it fades if you stop.' : 'Feed, pet and play with it to win it back.', icon: 'heart', page: 'cat' });
+      },
+      mailDrop: (c, x) => {
+        ld.patch(c.col, c.id, { deliveredAt: Date.now() });
+        deskX.current.set(c.id, x);
+        parcelX.current.set(c.id, x);
+        const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+        const name = getIdentity()?.partnerName || 'your partner';
+        const what = c.kind === 'letter' ? 'a letter' : c.kind === 'file' ? 'a file' : 'a parcel';
+        toast({ title: `${cat} brought you ${what} from ${name}`, body: 'It is on your desktop. Click it to open.', icon: c.kind === 'letter' ? 'letter' : 'heart' });
+      },
+      mailPicked: (item) => {
+        const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+        const name = getIdentity()?.partnerName || 'your partner';
+        const what = item.kind === 'letter' ? 'your letter' : item.kind === 'file' ? 'your file' : 'your parcel';
+        toast({ title: `${cat} picked up ${what}`, body: `Off to ${name}'s screen with it.`, icon: 'cat' });
+      },
+      catMenu: (at) => {
+        play('pop');
+        setCatMenu({ ...at, key: Date.now() });
+      },
+      hugSign: () => {
+        const me = getIdentity()?.deviceId ?? '';
+        sendLive({ t: 'tap', kind: 'hug', by: me });
+        play('hug');
+        localStorage.setItem('ld-last-tap', String(Date.now()));
+        toast({ title: `You sent ${getIdentity()?.partnerName || 'them'} a hug`, icon: 'hug' });
       },
       foundGift: (item, x) => {
         setFound({ item, x, key: Date.now() });
@@ -221,18 +261,42 @@ export default function OverlayApp() {
     if (engine.current) engine.current.weather = wxFeel(meRec?.data.wx);
   }, [meRec?.data.wx]);
 
-  // ---- the partner's status flag: the cat dresses up for it -------------------------------
-  const pFlag = id?.partnerId && partnerRec?.data.flag && Date.now() - (partnerRec.data.flagAt ?? 0) < 12 * 3_600_000 ? partnerRec.data.flag : null;
+  // ---- status flags ---------------------------------------------------------------------
+  // Your own status changes what the cat does with you (glasses while you study,
+  // headphones while you game, naps while you are away, cuddles when you need a
+  // hug). Your partner's "Need hugs" shows as a sign you can click to hug them.
+  const live = (p?: Person) => {
+    if (!p?.flag) return null;
+    const age = Date.now() - (p.flagAt ?? 0);
+    return age < (p.flag === 'hugs' ? 3 : 12) * 3_600_000 ? p.flag : null;
+  };
+  const pFlag = id?.partnerId ? live(partnerRec?.data) : null;
+  const myFlag = live(meRec?.data);
+  const pFlagAt = partnerRec?.data.flagAt ?? 0;
   const prevFlag = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (engine.current) engine.current.partnerFlag = pFlag;
+    const e = engine.current;
+    if (e) {
+      e.partnerFlag = pFlag;
+      e.partnerName = partnerName;
+      e.hugAnswered = false;
+    }
     if (prevFlag.current !== undefined && pFlag && pFlag !== prevFlag.current) {
-      const cat = pet?.data.name || 'The cat';
-      const extra = { studying: `${cat} put on reading glasses to keep you company.`, gaming: `${cat} grabbed its headphones.`, eating: `${cat} is having a snack too.`, hugs: `${cat} is holding up a little sign for you.`, afk: `${cat} will nap until they are back.` }[pFlag];
+      const extra = { studying: 'Maybe keep the taps quiet for a bit.', gaming: 'They are in a game right now.', eating: 'Grabbing something to eat.', hugs: 'Click the little sign next to the cat to send one.', afk: 'They stepped away for a bit.' }[pFlag];
       toast({ title: `${partnerName}: ${flagLabel(pFlag)}`, body: extra, icon: pFlag === 'hugs' ? 'hug' : 'cat' });
     }
     prevFlag.current = pFlag;
-  }, [pFlag]);
+  }, [pFlag, pFlagAt, partnerName]);
+  const prevMine = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (engine.current) engine.current.myFlag = myFlag;
+    if (prevMine.current !== undefined && myFlag && myFlag !== prevMine.current) {
+      const cat = pet?.data.name || 'The cat';
+      const what = { studying: `${cat} put on its reading glasses and will keep things calm.`, gaming: `${cat} grabbed its headphones.`, eating: `${cat} is having a snack with you.`, hugs: `${cat} is coming over for a cuddle. ${partnerName} sees a sign asking for a hug.`, afk: `${cat} will nap until you are back.` }[myFlag];
+      toast({ title: flagLabel(myFlag) ?? 'Status set', body: what, icon: 'cat' });
+    }
+    prevMine.current = myFlag;
+  }, [myFlag]);
 
   // ---- focus together ---------------------------------------------------------------------
   const focus = focusRec?.data;
@@ -316,18 +380,74 @@ export default function OverlayApp() {
   useEffect(() => {
     const me = id?.deviceId;
     if (!me) return;
-    const incoming = gifts.filter((g) => g.data.to === me && g.data.from !== me && !g.data.openedAt).map((g) => g.id);
+    // a parcel shows once the cat has set it down (older ones have no delivery step)
+    const incoming = gifts.filter((g) => g.data.to === me && g.data.from !== me && !g.data.openedAt && g.data.deliveredAt !== null).map((g) => g.id);
     const fresh = incoming.filter((gid) => !shownParcels.includes(gid));
     if (!fresh.length) return;
     const e = engine.current;
     for (const gid of fresh) {
+      if (parcelX.current.has(gid)) continue;
       const nearCat = e && e.catVisible ? e.catScreen.x + (Math.random() < 0.5 ? -1 : 1) * 110 : innerWidth * (0.3 + Math.random() * 0.4);
       parcelX.current.set(gid, nearCat);
     }
     setShownParcels((l) => [...l, ...fresh].slice(-3));
-    play('whoosh');
-    toast({ title: fresh.length > 1 ? `${partnerName} sent you ${fresh.length} parcels` : `${partnerName} sent you a parcel`, body: 'It is waiting on your desktop.', icon: 'heart' });
+    const legacy = fresh.filter((gid) => gifts.find((g) => g.id === gid)?.data.deliveredAt === undefined);
+    if (legacy.length) {
+      play('whoosh');
+      toast({ title: legacy.length > 1 ? `${partnerName} sent you ${legacy.length} parcels` : `${partnerName} sent you a parcel`, body: 'It is waiting on your desktop.', icon: 'heart' });
+    }
   }, [gifts, id?.deviceId]);
+
+  // ---- the cat as the postie: what it still has to carry ----------------------------------
+  const mailItems = useMemo(() => {
+    const me = id?.deviceId;
+    const partner = id?.partnerId;
+    if (!me || !partner) return [] as (MailItem & { at: number })[];
+    const out: (MailItem & { at: number })[] = [];
+    for (const n of notes) {
+      if (n.data.deliveredAt !== null) continue;
+      // an older app on the other side reads it without a delivery: done
+      if (n.data.seenAt) continue;
+      if (n.data.by === me) out.push({ col: 'notes', id: n.id, kind: 'letter', dir: 'out', at: n.data.at });
+      else if (n.data.by === partner) out.push({ col: 'notes', id: n.id, kind: 'letter', dir: 'in', at: n.data.at });
+    }
+    for (const g of gifts) {
+      if (g.data.deliveredAt !== null || g.data.openedAt) continue;
+      const kind = g.data.kind === 'file' ? 'file' : 'parcel';
+      if (g.data.from === me && g.data.to === partner) out.push({ col: 'gifts', id: g.id, kind, dir: 'out', at: g.data.at });
+      else if (g.data.to === me && g.data.from !== me) out.push({ col: 'gifts', id: g.id, kind, dir: 'in', at: g.data.at });
+    }
+    return out.sort((a, b) => a.at - b.at);
+  }, [notes, gifts, id?.deviceId, id?.partnerId]);
+  useEffect(() => engine.current?.setMail(mailItems), [mailItems]);
+  // If the cat never gets to it (asleep somewhere, a bad connection), mail still
+  // arrives after a few minutes: it slips in under the door.
+  useEffect(() => {
+    const check = () => {
+      for (const m of mailItems) {
+        if (m.dir !== 'in' || Date.now() - m.at < 6 * 60_000) continue;
+        ld.patch(m.col, m.id, { deliveredAt: Date.now() });
+        toast({ title: `${m.kind === 'letter' ? 'A letter' : m.kind === 'file' ? 'A file' : 'A parcel'} from ${partnerName} slipped in`, body: 'It is on your desktop.', icon: m.kind === 'letter' ? 'letter' : 'heart' });
+      }
+    };
+    check();
+    const i = setInterval(check, 20_000);
+    return () => clearInterval(i);
+  }, [mailItems, partnerName]);
+  const deskLetters = useMemo(() => {
+    const me = id?.deviceId;
+    if (!me) return [];
+    return notes
+      .filter((n) => n.data.by !== me && typeof n.data.deliveredAt === 'number' && !n.data.seenAt && !deskGone.includes(n.id) && Date.now() - n.data.deliveredAt < 3 * 86_400_000)
+      .sort((a, b) => a.data.at - b.data.at)
+      .slice(-3);
+  }, [notes, deskGone, id?.deviceId]);
+  const dismissDesk = (nid: string) =>
+    setDeskGone((l) => {
+      const next = [...l, nid].slice(-60);
+      localStorage.setItem('ld-desk-gone', JSON.stringify(next));
+      return next;
+    });
 
   // The solo cat needs a pet record even before pairing.
   useEffect(() => {
@@ -362,6 +482,8 @@ export default function OverlayApp() {
       } as const;
       const x = map[m.kind];
       play(x.sfx);
+      const mine = getCached<Person>('people', getIdentity()?.deviceId ?? '')?.data;
+      if (m.kind === 'hug' && mine?.flag === 'hugs') ld.patch('people', getIdentity()!.deviceId, { flag: null, flagAt: Date.now() });
       toast({ title: x.title, icon: m.kind === 'boop' ? 'paw' : m.kind === 'hug' ? 'hug' : 'heart' });
     }
     if (m.t === 'goodnight') {
@@ -414,9 +536,23 @@ export default function OverlayApp() {
       if (!me || rec.deleted || rec.origin === me) return;
       const fresh = (at: number | undefined) => !!at && Date.now() - at < 120_000;
       const name = getIdentity()?.partnerName || 'Your partner';
+      // the partner's screen got our mail: let the sender know it arrived
+      if ((rec.col === 'notes' || rec.col === 'gifts') && typeof rec.data.deliveredAt === 'number' && Date.now() - rec.data.deliveredAt < 30_000 && (rec.data.by === me || rec.data.from === me)) {
+        const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+        const what = rec.col === 'notes' ? 'your letter' : rec.data.kind === 'file' ? 'your file' : 'your parcel';
+        if (!deliveredSeen.current.has(rec.id)) {
+          deliveredSeen.current.add(rec.id);
+          toast({ title: `${cat} delivered ${what}`, body: `${name} has it now.`, icon: 'heart' });
+        }
+      }
       if (rec.col === 'notes') {
         const n = rec.data as Note;
-        if (n.by !== me && fresh(n.at) && !n.seenAt) {
+        if (n.by !== me && fresh(n.at) && !n.seenAt && n.deliveredAt === null) {
+          // the cat brings it over; just a heads-up for now
+          const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+          play('notify');
+          toast({ title: `${name} wrote you a letter`, body: `${cat} is bringing it over.`, icon: 'letter' });
+        } else if (n.by !== me && fresh(n.at) && !n.seenAt && n.deliveredAt === undefined) {
           const locked = n.openAt && n.openAt > Date.now();
           setArrival({ id: rec.id, from: name });
           play('letter');
@@ -478,10 +614,17 @@ export default function OverlayApp() {
 
   function spawnToy(kind: string) {
     const e = engine.current;
-    const me = getIdentity()?.deviceId ?? 'me';
-    const cx = e ? e.catScreen.x / window.innerWidth : 0.5;
-    let x = cx + (Math.random() < 0.5 ? -1 : 1) * (0.08 + Math.random() * 0.15);
-    if (x < 0.05 || x > 0.95) x = cx - (x - cx);
+    const id = getIdentity();
+    const me = id?.deviceId ?? 'me';
+    // it goes wherever the cat is: here, or over on the partner's screen
+    const there = !!e && !e.hasCat && e.connected && !!id?.partnerId;
+    let x: number;
+    if (there || !e) x = 0.25 + Math.random() * 0.5;
+    else {
+      const cx = e.catScreen.x / window.innerWidth;
+      x = cx + (Math.random() < 0.5 ? -1 : 1) * (0.08 + Math.random() * 0.15);
+      if (x < 0.05 || x > 0.95) x = cx - (x - cx);
+    }
     ld.put('toys', Date.now().toString(36) + Math.random().toString(36).slice(2, 6), {
       kind: kind as Toy['kind'],
       x: Math.min(0.95, Math.max(0.05, x)),
@@ -489,7 +632,23 @@ export default function OverlayApp() {
       permanent: false,
       by: me,
       at: Date.now(),
+      screen: there ? id!.partnerId! : me,
     } satisfies Toy);
+    if (there) toast({ title: `Sent over to ${partnerName}'s screen`, body: `${e!.pet.name} is there right now.`, icon: 'cat' });
+  }
+
+  function catAction(a: CatAction) {
+    const e = engine.current;
+    setCatMenu(null);
+    if (!e) return;
+    if (a === 'pet') e.petCat();
+    if (a === 'feed') spawnToy('sushi');
+    if (a === 'water') spawnToy('milk');
+    if (a === 'play') spawnToy('yarn');
+    if (a === 'brush') e.brush();
+    if (a === 'trick') e.trick();
+    if (a === 'nap') e.nap();
+    if (a === 'send' && !e.deliver()) toast({ title: `${e.pet.name} cannot go right now`, body: `${partnerName} needs to be online, and it cannot be mid-jump.`, icon: 'cat' });
   }
 
   // ---- pointer passthrough ---------------------------------------------------------------
@@ -688,7 +847,8 @@ export default function OverlayApp() {
       <AnimatePresence>
         {laserOn && (
           <motion.div className="ov-laser-hint" initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}>
-            <span className="laser-dot" /> Laser on. {status?.link === 'connected' ? `Your dot shows on ${partnerName}'s screen too.` : 'Your cursor is the dot.'} Right-click or press{' '}
+            <span className="laser-dot" /> Laser on.{' '}
+            {status?.link === 'connected' && engine.current && !engine.current.hasCat ? `The cat is on ${partnerName}'s screen, so your dot shows there.` : 'Your cursor is the dot.'} Click the laser button, right-click, or press{' '}
             <kbd>{prefs.laserHotkey.replace('CommandOrControl', 'Ctrl')}</kbd> to stop.
           </motion.div>
         )}
@@ -744,15 +904,46 @@ export default function OverlayApp() {
             }}
             onSend={() => {
               const me = getIdentity()?.deviceId ?? 'me';
-              ld.put('gifts', `g${Date.now().toString(36)}`, { kind: 'trinket', item: found.item, from: me, to: getIdentity()?.partnerId ?? '', at: Date.now() } satisfies Gift);
-              const carrying = engine.current?.deliver();
+              ld.put('gifts', `g${Date.now().toString(36)}`, { kind: 'trinket', item: found.item, from: me, to: getIdentity()?.partnerId ?? '', at: Date.now(), deliveredAt: null } satisfies Gift);
               const cat = pet?.data.name || 'The cat';
               play('whoosh');
-              toast({ title: carrying ? `${cat} is taking it to ${partnerName}` : `Sent to ${partnerName}`, body: status?.link === 'connected' ? undefined : 'It arrives as soon as they are online.', icon: 'heart' });
+              toast({ title: `${cat} will take it to ${partnerName}`, body: status?.link === 'connected' ? undefined : 'It goes over as soon as they are online.', icon: 'heart' });
               setFound(null);
             }}
           />
         )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {catMenu && (
+          <CatMenu
+            key={catMenu.key}
+            x={catMenu.x}
+            y={catMenu.y}
+            catName={pet?.data.name || 'The cat'}
+            partnerName={id?.partnerId && status?.link === 'connected' ? partnerName : null}
+            onAction={catAction}
+            onClose={() => setCatMenu(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {engine.current &&
+          deskLetters.map((n, i) => (
+            <DeskLetter
+              key={n.id}
+              rec={n}
+              x={deskX.current.get(n.id) ?? innerWidth * (0.4 + i * 0.08)}
+              ground={engine.current!.catScreen.ground}
+              from={partnerName}
+              onOpen={() => {
+                dismissDesk(n.id);
+                play('letter');
+                open('letters', n.id);
+              }}
+            />
+          ))}
       </AnimatePresence>
 
       <AnimatePresence>

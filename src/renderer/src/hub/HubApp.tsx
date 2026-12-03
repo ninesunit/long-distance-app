@@ -83,7 +83,7 @@ export default function HubApp() {
 
   const me = id?.deviceId;
   const badges = useMemo(() => {
-    const unread = notes.filter((n) => n.data.by !== me && !n.data.seenAt && (!n.data.openAt || n.data.openAt <= Date.now())).length;
+    const unread = notes.filter((n) => n.data.by !== me && !n.data.seenAt && n.data.deliveredAt !== null && (!n.data.openAt || n.data.openAt <= Date.now())).length;
     const daily = answers.some((a) => a.id === `${todayKey()}:${me}`) ? 0 : 1;
     return { letters: unread, daily } as Partial<Record<HubPage, number>>;
   }, [notes, answers, me]);

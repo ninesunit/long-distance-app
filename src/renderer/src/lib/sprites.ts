@@ -49,7 +49,7 @@ export const toyPath = (k: string) => `./sprites/toys/${k}.png`;
 export const accPath = (k: string) => `./sprites/acc/${k}.png`;
 export const iconPath = (k: string) => `./sprites/icons/${k}.png`;
 
-export const CAT_POSES = ['stand', 'walk0', 'walk1', 'walk2', 'walk3', 'sit', 'sleep', 'jump'];
+export const CAT_POSES = ['stand', 'walk0', 'walk1', 'walk2', 'walk3', 'sit', 'sleep', 'jump', 'carry'];
 export const CAT_VARIANTS = CAT_POSES.flatMap((p) => [p, `${p}_blink`, `${p}_happy`]).filter((p) => {
   const base = p.split('_')[0];
   return !p.includes('_') || (ANCHORS[base]?.eyes?.length ?? 0) > 0;

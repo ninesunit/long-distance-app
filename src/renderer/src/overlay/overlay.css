@@ -428,3 +428,84 @@
 .ov-party {
   background: var(--mint-2, #d9f5e6);
 }
+
+/* ---- mail the cat set down ------------------------------------------------- */
+.ov-desk-letter {
+  position: absolute;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.ov-desk-letter img {
+  width: 56px;
+  filter: drop-shadow(0 4px 0 rgba(42, 20, 56, 0.22));
+}
+.ov-desk-letter span {
+  font-family: var(--font-display);
+  font-size: 11px;
+  color: #fff;
+  background: rgba(42, 20, 56, 0.82);
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.ov-parcel-url i {
+  font-style: normal;
+  opacity: 0.6;
+  margin-left: 4px;
+}
+.ov-parcel-note {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+/* ---- the cat's care menu ------------------------------------------------------- */
+.ov-catmenu {
+  position: absolute;
+  padding: 8px;
+  border-radius: 16px;
+  background: #fffaf2;
+  border: 2px solid #2a1438;
+  box-shadow: 0 4px 0 #2a1438, 0 16px 30px -12px rgba(42, 20, 56, 0.55);
+  font-family: var(--font);
+  color: #2a1438;
+}
+.ov-catmenu-title {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 14px;
+  padding: 0 4px 6px;
+}
+.ov-catmenu-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.ov-catmenu-grid button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 2px 5px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  color: inherit;
+}
+.ov-catmenu-grid button:hover {
+  background: rgba(42, 20, 56, 0.07);
+}
+.ov-catmenu-grid img {
+  height: 26px;
+  width: auto;
+}

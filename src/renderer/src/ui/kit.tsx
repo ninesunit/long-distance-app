@@ -197,7 +197,10 @@ export function CatPreview({
       ctx.imageSmoothingEnabled = false;
       const breathe = 1 + 0.02 * Math.sin((now - t0) / 600);
       const bounce = happy ? Math.abs(Math.sin((now - t0) / 120)) * 3 : 0;
-      const s = scale * dpr;
+      // never bigger than the box: leave room above the ears for a hat
+      const ch = chonkRef.current;
+      const fit = Math.min(scale, (c.clientHeight - 10) / (a.foot + 1 + 18), c.clientWidth / (a.w * 1.15 * (1 + 0.17 * ch)));
+      const s = Math.max(0.5, fit) * dpr;
       ctx.translate(W / 2, H - 6 * dpr - bounce * dpr);
       ctx.scale(s * (1 + 0.17 * chonkRef.current), s * breathe * (1 - 0.03 * chonkRef.current));
       ctx.drawImage(off, -Math.round(a.w / 2), -(a.foot + 1));

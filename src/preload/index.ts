@@ -62,6 +62,10 @@ const api = {
   onLaserCursor: (fn: Fn) => on('laser:cursor', fn),
   setLaser: (on: boolean) => ipcRenderer.send('laser:set', on),
 
+  // files the cat carries over
+  pickFile: (): Promise<{ blob: string; name: string; size: number } | { error: 'too-big' | 'failed'; size?: number } | null> => ipcRenderer.invoke('file:pick'),
+  saveFile: (blob: string, name: string): Promise<'saved' | 'missing' | 'cancelled' | 'failed'> => ipcRenderer.invoke('file:save', blob, name),
+
   // prefs
   prefs: () => ipcRenderer.invoke('prefs:get'),
   setPrefs: (p: any) => ipcRenderer.invoke('prefs:set', p),

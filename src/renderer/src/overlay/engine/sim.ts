@@ -153,6 +153,7 @@ export class PetSim {
   dur = 3;
   plan: Plan | null = null;
   pose = 'sit';
+  private heldSpin = 0;
   frame = 0;
   rot = 0;
   sx = 1;
@@ -368,7 +369,6 @@ export class PetSim {
     this.x = x;
     this.y = Math.max(0, y);
     this.vx = vx;
-    this.rot = clamp(-vx * 0.0009, -0.45, 0.45);
   }
 
   release(vx: number, vy: number) {
@@ -442,6 +442,47 @@ export class PetSim {
     this.plan = { mode: 'leave', dur: run ? 1 : 0 };
     this.facing = this.leaveDir;
     this.set('leave');
+  }
+
+  /** Show off a little: a dance, a burst of zoomies, or a big stretch. */
+  trick() {
+    if (this.gone || ['held', 'fall', 'jump', 'land', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'bath', 'wet', 'shake'].includes(this.mode)) return;
+    if (this.perch) return this.goDown();
+    this.plan = null;
+    this.env.setSleeping(false);
+    const r = Math.random();
+    if (r < 0.4) {
+      this.set('dance', rnd(2.5, 3.5));
+      this.say('note', 2);
+    } else if (r < 0.7 && this.env.needs().energy > 25) this.startZoomies();
+    else {
+      this.set('stretch', 1.4);
+      this.say('love', 1.6);
+    }
+    this.env.sound('chirp');
+  }
+
+  /** Curl up for a nap right here. */
+  napNow() {
+    if (this.gone || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'].includes(this.mode)) return;
+    this.plan = null;
+    this.set(this.perch ? 'loaf' : 'sleep', rnd(30, 60));
+    this.say('zzz', 3);
+    this.env.setSleeping(true);
+  }
+
+  get isEntering() {
+    return this.entering;
+  }
+
+  /** Trot over to x and have a sniff (picking something up there). */
+  goSniff(x: number) {
+    if (this.gone) return;
+    if (this.perch) this.goDown();
+    const side = x > this.x ? -1 : 1;
+    this.toyId = null;
+    this.env.setSleeping(false);
+    this.walkTo(x + side * this.catW * 0.38, { mode: 'sniff', dur: 0.9 }, Math.abs(x - this.x) > 300);
   }
 
   /** Walk in from a screen edge ('left' or 'right'). */
@@ -811,38 +852,7 @@ export class PetSim {
     }
 
     const visit = onLedge ? [] : toys.filter((t) => t.kind !== 'cucumber' && t.kind !== 'splash');
-    if (visit.length) {
-      options.push([
-        24,
-        () => {
-          const t = pick(visit);
-          switch (t.kind) {
-            case 'campfire':
-              return goTo(t, 'warm', rnd(6, 11), 0.62);
-            case 'pillow':
-              return goTo(t, n.energy < 70 ? 'nap' : 'sit', rnd(10, 30), 0);
-            case 'box':
-              return goTo(t, 'box', rnd(8, 18), 0.95);
-            case 'flower':
-            case 'plant':
-              return goTo(t, 'sniff', 1.6, 0.5);
-            case 'yarn':
-            case 'mouse':
-              return goTo(t, 'play', rnd(4, 7), 0.5);
-            case 'butterfly':
-              return goTo(t, 'pounce', 0.5, 1.1);
-            case 'sushi':
-            case 'fish':
-            case 'cupcake':
-              return n.fullness < 85 ? goTo(t, 'eat', 3.4) : goTo(t, 'sniff', 1.4, 0.5);
-            case 'milk':
-              return n.thirst < 85 ? goTo(t, 'drink', 3.2) : goTo(t, 'sit', 4);
-            default:
-              return goTo(t, 'sit', rnd(3, 6), 0.6);
-          }
-        },
-      ]);
-    }
+    if (visit.length) options.push([24, () => this.visitToy(pick(visit))]);
     const total = options.reduce((s, o) => s + o[0], 0);
     let r = Math.random() * total;
     for (const [w, fn] of options) {
@@ -850,6 +860,67 @@ export class PetSim {
       if (r <= 0) return fn();
     }
     options[0][1]();
+  }
+
+  private goToToy(t: ToyView, mode: Mode, dur: number, offset = 0.42) {
+    if (this.perch) return this.goDown();
+    const n = this.env.needs();
+    const S = this.env.scale();
+    const side = t.x > this.x ? -1 : 1;
+    this.toyId = t.id;
+    const far = Math.abs(t.x - this.x) > 380 * (S / 1.4);
+    if ((mode === 'eat' || mode === 'drink') && this.picky(t.kind) && n.fullness > 25)
+      return this.walkTo(t.x + side * this.catW * 0.5, { mode: 'sniff', dur: 1.6, toyId: t.id }, far);
+    this.walkTo(t.x + side * this.catW * offset, { mode, dur, toyId: t.id }, far || (n.energy > 40 && Math.random() < 0.3));
+  }
+
+  /** Go and do the thing a toy is for. */
+  private visitToy(t: ToyView) {
+    const n = this.env.needs();
+    const go = (m: Mode, d: number, o?: number) => this.goToToy(t, m, d, o);
+    switch (t.kind) {
+      case 'campfire':
+        return go('warm', rnd(6, 11), 0.62);
+      case 'pillow':
+        return go(n.energy < 70 ? 'nap' : 'sit', rnd(10, 30), 0);
+      case 'box':
+        return go('box', rnd(8, 18), 0.95);
+      case 'flower':
+      case 'plant':
+        return go('sniff', 1.6, 0.5);
+      case 'yarn':
+      case 'mouse':
+        return go('play', rnd(4, 7), 0.5);
+      case 'butterfly':
+        return go('pounce', 0.5, 1.1);
+      case 'sushi':
+      case 'fish':
+      case 'cupcake':
+        return n.fullness < 85 ? go('eat', 3.4) : go('sniff', 1.4, 0.5);
+      case 'milk':
+        return n.thirst < 85 ? go('drink', 3.2) : go('sit', 4);
+      default:
+        return go('sit', rnd(3, 6), 0.6);
+    }
+  }
+
+  /**
+   * Something was just put down for it: ears up, and off it goes, even from a
+   * nap. Returns false when it is busy (being carried, mid-air, eating...).
+   */
+  noticeToy(id: string): boolean {
+    if (this.gone || ['held', 'fall', 'jump', 'land', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'bath', 'wet', 'shake', 'eat', 'drink', 'chase'].includes(this.mode)) return false;
+    const t = this.env.toys().find((q) => q.id === id);
+    if (!t || t.kind === 'cucumber' || t.kind === 'splash') return false;
+    this.plan = null;
+    this.env.setSleeping(false);
+    this.sunny = false;
+    const food = ['sushi', 'fish', 'cupcake', 'milk'].includes(t.kind);
+    this.env.sound(food ? 'meow-happy' : 'chirp');
+    if (food) this.say('love', 1.6);
+    this.facing = t.x >= this.x ? 1 : -1;
+    this.visitToy(t);
+    return true;
   }
 
   /** Walk to a screen edge, slip half off it, then peek back in. */
@@ -1555,12 +1626,18 @@ export class PetSim {
         }
         break;
       }
-      case 'held':
-        this.pose = 'sit';
-        this.sy = 1.08;
-        this.sx = 0.95;
-        this.rot += (0 - this.rot) * Math.min(1, dt * 4);
+      case 'held': {
+        // dangling from your hands: it swings the opposite way you move it
+        this.pose = this.t > 0.6 && this.drives.affection > 55 ? 'carry_happy' : 'carry';
+        // swings from your hand: the legs trail behind the way you move it
+        const target = clamp(this.vx * 0.00032, -0.5, 0.5);
+        this.vx *= Math.exp(-dt * 6);
+        this.heldSpin += (target - this.rot) * dt * 90 - this.heldSpin * dt * 9;
+        this.rot += this.heldSpin * dt;
+        this.sx = 1 + Math.sin(this.t * 2.2) * 0.012;
+        this.sy = 1 - Math.sin(this.t * 2.2) * 0.012;
         break;
+      }
       case 'fall': {
         const g = 2600 * (S / 2);
         const prev = this.y;

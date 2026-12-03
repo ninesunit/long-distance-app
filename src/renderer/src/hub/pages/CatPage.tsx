@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ld, bus, useCollection, useIdentity, useNow, useRecord } from '../../lib/api';
+import type { CatHome } from '@shared/types';
 import { play } from '../../lib/sfx';
 import { ACCESSORIES, TOYS, toyDef, toyPath, accPath, type ToyCategory } from '../../lib/sprites';
 import { currentNeeds, levelProgress, moodOf, DEFAULT_PET } from '../../lib/needs';
@@ -35,6 +36,12 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(pet.name);
   const [dropped, setDropped] = useState<string | null>(null);
+  const catHome = useRecord<CatHome>('couple', 'cat')?.data;
+  const where = !ident?.partnerId ? 'On your screen' : !catHome || catHome.home === ident.deviceId ? 'On your screen' : `With ${ident.partnerName ?? 'your partner'}`;
+  const favFood = useMemo(() => {
+    const f = Object.entries(pet.habits?.foods ?? {}).sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))[0];
+    return f && (f[1] ?? 0) >= 3 ? toyDef(f[0])?.label ?? null : null;
+  }, [pet.habits]);
   const needs = currentNeeds(pet.needs, now);
   const lp = levelProgress(pet.xp);
   const mood = moodOf(needs);
@@ -76,7 +83,7 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
         <motion.section className="card cat-stage" variants={rise}>
           <div className="cat-stage-bg" />
           <div className="cat-stage-cat">
-            <CatPreview accessory={shown} breed={shownBreed} chonk={chonk} dirt={cond.dirt} scale={5 - 0.9 * chonk} />
+            <CatPreview accessory={shown} breed={shownBreed} chonk={chonk} dirt={cond.dirt} scale={4.4 - 0.7 * chonk} />
           </div>
           <div className="cat-stage-info">
             {editing ? (
@@ -105,8 +112,10 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
                 <span className="cat-name-edit">rename</span>
               </button>
             )}
-            <div className="row small">
+            <div className="row small cat-chips">
               <span className="chip lav">{mood.label}</span>
+              <span className={`chip ${where === 'On your screen' ? 'mint' : ''}`}>{where}</span>
+              {favFood && <span className="chip">Loves {favFood.toLowerCase()}</span>}
               <span className="chip">born {ago(pet.born, now)}</span>
             </div>
             {ident?.partnerId && <BondBar bond={pet.bond} me={ident.deviceId} partner={ident.partnerId} partnerName={ident.partnerName ?? 'Partner'} catName={pet.name} />}

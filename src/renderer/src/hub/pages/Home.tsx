@@ -69,7 +69,7 @@ export default function Home({ go }: { go: (p: HubPage, arg?: any) => void }) {
 
   const together = couple?.data.anniversary ? daysBetween(new Date(couple.data.anniversary + 'T00:00:00'), new Date(now)) : null;
   const nextDate = useMemo(() => dates.filter((d) => d.data.at > now).sort((a, b) => a.data.at - b.data.at)[0], [dates, now]);
-  const latest = useMemo(() => notes.filter((n) => n.data.by !== me && (!n.data.openAt || n.data.openAt <= now)).sort((a, b) => b.data.at - a.data.at)[0], [notes, me, now]);
+  const latest = useMemo(() => notes.filter((n) => n.data.by !== me && n.data.deliveredAt !== null && (!n.data.openAt || n.data.openAt <= now)).sort((a, b) => b.data.at - a.data.at)[0], [notes, me, now]);
   const needs = currentNeeds(pet.needs, now);
   const mood = moodOf(needs);
   const q = questionFor();

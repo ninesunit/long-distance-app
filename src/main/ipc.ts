@@ -1,6 +1,6 @@
 // IPC bridge between renderer windows and the Core.
 
-import { ipcMain, BrowserWindow, shell, app, screen, clipboard } from 'electron';
+import { ipcMain, BrowserWindow, shell, app, screen, clipboard, dialog } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import type { Core } from './core/core';
@@ -207,6 +207,38 @@ export function registerIpc(core: Core) {
       return c ? { temp: c.temperature_2m, code: c.weather_code, day: !!c.is_day, at: Date.now() } : null;
     } catch {
       return null;
+    }
+  });
+  // ---- files the cat carries over -------------------------------------------------------
+  const MAX_FILE = 200 * 1024 * 1024;
+  ipcMain.handle('file:pick', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender) ?? undefined;
+    const r = win ? await dialog.showOpenDialog(win, { properties: ['openFile'], title: 'Send a file' }) : await dialog.showOpenDialog({ properties: ['openFile'], title: 'Send a file' });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const f = r.filePaths[0];
+    try {
+      const size = fs.statSync(f).size;
+      if (size > MAX_FILE) return { error: 'too-big', size };
+      const ext = path.extname(f).slice(1);
+      const blob = core.blobs.put(fs.readFileSync(f), ext || 'bin');
+      return { blob, name: path.basename(f), size };
+    } catch {
+      return { error: 'failed' };
+    }
+  });
+  ipcMain.handle('file:save', async (e, blob: string, name: string) => {
+    if (!core.blobs.has(String(blob))) return 'missing';
+    const safe = String(name || 'file').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 180) || 'file';
+    const win = BrowserWindow.fromWebContents(e.sender) ?? undefined;
+    const opts = { title: 'Save the file', defaultPath: path.join(app.getPath('downloads'), safe) };
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+    if (r.canceled || !r.filePath) return 'cancelled';
+    try {
+      fs.copyFileSync(core.blobs.pathOf(String(blob)), r.filePath);
+      shell.showItemInFolder(r.filePath);
+      return 'saved';
+    } catch {
+      return 'failed';
     }
   });
   ipcMain.handle('app:version', () => app.getVersion());

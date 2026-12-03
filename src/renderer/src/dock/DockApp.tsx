@@ -1,3 +1,4 @@
+import { FILE, trinketUrl } from '../lib/trinkets';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform, type MotionValue } from 'framer-motion';
 import {
@@ -74,6 +75,8 @@ export default function DockApp() {
   const [closing, setClosing] = useState(false);
   const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
   const [tOrigin, setTOrigin] = useState('50% 50%');
+  // where the bar folds into / unfolds out of (the arrow button, in window px)
+  const [fold, setFold] = useState<{ x: number; y: number } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const player = useRef<Player | null>(null);
   const walkie = useRef<Walkie | null>(null);
@@ -125,6 +128,7 @@ export default function DockApp() {
     const bar = barRef.current?.getBoundingClientRect();
     const anchor = btn ? { x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) } : undefined;
     setTOrigin(btn && bar ? `${anchor!.x - bar.left}px ${anchor!.y - bar.top}px` : vertical ? '60% 50%' : '50% 60%');
+    setFold(anchor ?? null);
     setClosing(true);
     setMenu(false);
     play('close');
@@ -133,7 +137,7 @@ export default function DockApp() {
       setMini(true);
       setClosing(false);
       setOrigin(null);
-    }, 240);
+    }, 300);
   };
   const expand = async () => {
     play('open');
@@ -168,7 +172,7 @@ export default function DockApp() {
   // ---- badges --------------------------------------------------------------------
   const me = id?.deviceId;
   const unread = useMemo(
-    () => notes.filter((n) => n.data.by !== me && !n.data.seenAt && (!n.data.openAt || n.data.openAt <= Date.now())).length,
+    () => notes.filter((n) => n.data.by !== me && !n.data.seenAt && n.data.deliveredAt !== null && (!n.data.openAt || n.data.openAt <= Date.now())).length,
     [notes, me]
   );
   const dailyDue = useMemo(() => !answers.some((a) => a.id === `${todayKey()}:${me}`), [answers, me]);
@@ -289,11 +293,23 @@ export default function DockApp() {
     if (!text) return flash('Copy a link or some text first');
     if (!id?.partnerId || !me) return;
     const url = /^https?:\/\/\S+$/i.test(text) ? text : undefined;
-    const gift: Gift = { kind: 'link', ...(url ? { url } : { text: text.slice(0, 600) }), from: me, to: id.partnerId, at: Date.now() };
+    const gift: Gift = { kind: 'link', ...(url ? { url } : { text: text.slice(0, 600) }), from: me, to: id.partnerId, at: Date.now(), deliveredAt: null };
     ld.put('gifts', `l${Date.now().toString(36)}`, gift);
-    bus({ t: 'cat-deliver' });
     play('whoosh');
-    flash(connected ? `Sent to ${partnerName}` : `It goes to ${partnerName} when they are online`);
+    flash(connected ? `${petRec?.data.name ?? 'The cat'} will carry it to ${partnerName}` : `It goes to ${partnerName} when they are online`);
+  };
+
+  // ---- send a file: also carried over by the cat ----------------------------------------
+  const sendFile = async () => {
+    setMenuRaw(null);
+    if (!id?.partnerId || !me) return;
+    const r = await ld.pickFile();
+    if (!r) return;
+    if ('error' in r) return flash(r.error === 'too-big' ? 'That file is over 200 MB, too heavy for the cat' : 'Could not read that file');
+    const gift: Gift = { kind: 'file', blob: r.blob, name: r.name, size: r.size, from: me, to: id.partnerId, at: Date.now(), deliveredAt: null };
+    ld.put('gifts', `f${Date.now().toString(36)}`, gift);
+    play('whoosh');
+    flash(connected ? `${petRec?.data.name ?? 'The cat'} will carry ${r.name} to ${partnerName}` : `It goes to ${partnerName} when they are online`);
   };
 
   if (mini === null) return <div className="dock-root" />;
@@ -312,8 +328,21 @@ export default function DockApp() {
       </div>
     );
 
+  // The bar slides out of the icon's corner and back into it: a clip that
+  // grows from (or shrinks to) a 44 px square around the arrow button.
+  const anchorPt = closing ? fold : origin;
+  const clipAt = (p: { x: number; y: number }) => {
+    const r = 22;
+    return `inset(${Math.round(p.y - r)}px ${Math.round(innerWidth - p.x - r)}px ${Math.round(innerHeight - p.y - r)}px ${Math.round(p.x - r)}px round 22px)`;
+  };
+  const OPEN = 'inset(0px 0px 0px 0px round 22px)';
   return (
-    <div className={`dock-root ${vertical ? 'vertical' : ''}`}>
+    <motion.div
+      className={`dock-root ${vertical ? 'vertical' : ''}`}
+      initial={origin ? { clipPath: clipAt(origin) } : false}
+      animate={closing && anchorPt ? { clipPath: clipAt(anchorPt) } : { clipPath: OPEN }}
+      transition={closing ? { duration: 0.28, ease: [0.55, 0, 0.8, 0.2] } : { duration: 0.46, ease: [0.16, 1, 0.3, 1] }}
+    >
       <motion.div
         ref={barRef}
         className="dock-bar"
@@ -321,9 +350,9 @@ export default function DockApp() {
         style={{ transformOrigin: tOrigin }}
         onMouseMove={(e) => mouseX.set(vertical ? e.clientY : e.clientX)}
         onMouseLeave={() => mouseX.set(Infinity)}
-        initial={origin ? { scale: 0.12, opacity: 0 } : vertical ? { x: 90, opacity: 0 } : { y: 90, opacity: 0 }}
-        animate={closing ? { scale: 0.12, opacity: 0, y: 0 } : visible || origin ? { x: 0, y: 0, scale: 1, opacity: 1 } : {}}
-        transition={closing ? { duration: 0.22, ease: [0.5, 0, 0.75, 0] } : { type: 'spring', stiffness: 300, damping: 24 }}
+        initial={origin ? { opacity: 1, scale: 0.97 } : vertical ? { x: 90, opacity: 0 } : { y: 90, opacity: 0 }}
+        animate={closing ? { scale: 0.97 } : visible || origin ? { x: 0, y: 0, scale: 1, opacity: 1 } : {}}
+        transition={closing ? { duration: 0.28 } : { type: 'spring', stiffness: 300, damping: 24 }}
       >
         <Grip />
         <motion.button
@@ -505,6 +534,10 @@ export default function DockApp() {
                   <img className="px" src={iconPath('letter')} />
                   Send what you copied
                 </motion.button>
+                <motion.button onClick={sendFile} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 }} title="Pick a file (up to 200 MB): the cat carries it over">
+                  <img className="px" src={trinketUrl(FILE, 2)} />
+                  Send a file
+                </motion.button>
               </motion.div>
             )}
           </AnimatePresence>
@@ -661,7 +694,7 @@ export default function DockApp() {
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </motion.div>
   );
 }
 

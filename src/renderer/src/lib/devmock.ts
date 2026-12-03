@@ -141,6 +141,8 @@ if (!(window as any).ld) {
     openLink: async () => {},
     copy: async (t: string) => navigator.clipboard?.writeText(t).catch(() => {}),
     paste: async () => '',
+    pickFile: async () => null,
+    saveFile: async () => 'cancelled' as const,
     openWeb: async () => {},
     geoSearch: async () => [],
     weather: async () => null,
