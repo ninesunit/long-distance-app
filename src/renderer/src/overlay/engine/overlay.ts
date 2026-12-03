@@ -6,7 +6,8 @@
 // travels by walking off a screen edge and appearing on the partner's screen
 // from the other side. The store record couple/cat says where it is.
 
-import type { CatHome, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
+import type { CatHome, Condition, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
+import { applyLooks } from '../../lib/looks';
 import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor } from '../../lib/sprites';
 import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
@@ -53,6 +54,7 @@ export interface EngineCallbacks {
 }
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+const pick = <T,>(xs: T[]): T => xs[Math.floor(Math.random() * xs.length)];
 
 export class OverlayEngine {
   private ctx: CanvasRenderingContext2D;
@@ -112,6 +114,11 @@ export class OverlayEngine {
   private habits: Habits = { foods: {}, throws: 0, pets: 0 };
   private stroke = { lastX: 0, dir: 0, flips: [] as number[] };
   private clicks: number[] = [];
+  /** How well it is looked after; shows in its build and coat. */
+  cond: Condition = { weight: 50, dirt: 10 };
+  private condAt = Date.now();
+  private bathSeen = -1;
+  private prevMode = '';
   private glowT = 0;
   private boxToyHidden: string | null = null;
   private lastLevel = 1;
@@ -144,6 +151,7 @@ export class OverlayEngine {
       habits: () => this.habits,
       learn: (kind, arg) => this.learn(kind, arg),
       spawnToy: (kind, x) => this.spawnToyAt(kind, x),
+      chonk: () => this.chonk,
     });
     this.resize();
     this.raf = requestAnimationFrame(this.tick);
@@ -268,6 +276,18 @@ export class OverlayEngine {
       this.needs = currentNeeds(rec.data.needs, Date.now(), false);
       if (rec.data.drives) this.sim.drives = { ...rec.data.drives };
       if (rec.data.habits) this.habits = { foods: { ...rec.data.habits.foods }, throws: rec.data.habits.throws ?? 0, pets: rec.data.habits.pets ?? 0 };
+      if (rec.data.condition) this.cond = { ...rec.data.condition };
+    }
+    // a bath from either computer: whoever has the cat does the washing
+    const bathAt = rec.data.bathAt ?? 0;
+    if (this.bathSeen < 0) this.bathSeen = bathAt;
+    else if (bathAt > this.bathSeen) {
+      this.bathSeen = bathAt;
+      if (this.hasCat) {
+        if (this.catVisible) this.sim.bath();
+        this.cond.dirt = 0;
+        this.dirtyNeeds++;
+      }
     }
     if (this.petRecSeen && prevAcc !== rec.data.accessory) {
       this.fx.emit('sparkle', this.view.x, this.groundY - 40 * this.S, 10, { spread: 3 });
@@ -330,7 +350,38 @@ export class OverlayEngine {
   // authority-side effects
   // ---------------------------------------------------------------------------
 
+  /** 0 = normal build, 1 = very chonky. */
+  get chonk() {
+    return Math.max(0, Math.min(1, (this.cond.weight - 62) / 28));
+  }
+
+  private clampCond() {
+    this.cond.weight = Math.max(0, Math.min(100, this.cond.weight));
+    this.cond.dirt = Math.max(0, Math.min(100, this.cond.dirt));
+  }
+
+  /** Slow changes over time: dirt builds up, weight settles back to normal. */
+  private tickCondition() {
+    const now = Date.now();
+    const h = (now - this.condAt) / 3_600_000;
+    if (h < 1 / 360) return; // every 10 s is plenty
+    this.condAt = now;
+    const n = currentNeeds(this.needs, now, this.sleeping);
+    this.cond.dirt += 1.4 * h;
+    if (n.fullness < 85) this.cond.weight += (50 - this.cond.weight) * Math.min(1, 0.06 * h);
+    if (n.fullness < 15) this.cond.weight -= 1 * h;
+    this.clampCond();
+  }
+
   private feed(d: { fullness?: number; thirst?: number; energy?: number; happiness?: number }, xp: number) {
+    // eating when already full piles on the pounds; running about works it off and gets mucky
+    const before = currentNeeds(this.needs, Date.now(), this.sleeping).fullness;
+    if ((d.fullness ?? 0) > 0 && before > 72) this.cond.weight += (d.fullness ?? 0) * 0.16;
+    if ((d.energy ?? 0) < 0) {
+      this.cond.weight += (d.energy ?? 0) * 0.2;
+      this.cond.dirt -= (d.energy ?? 0) * 0.35;
+    }
+    this.clampCond();
     this.needs = bump(currentNeeds(this.needs, Date.now(), this.sleeping), d);
     this.pet = { ...this.pet, xp: this.pet.xp + xp };
     this.dirtyNeeds++;
@@ -352,7 +403,8 @@ export class OverlayEngine {
     }
     const d = this.sim.drives;
     const drives = { play: Math.round(d.play), affection: Math.round(d.affection), curiosity: Math.round(d.curiosity) };
-    ld.patch('pet', 'main', { needs, xp: this.pet.xp, drives, habits: this.habits }, DEFAULT_PET);
+    const condition = { weight: Math.round(this.cond.weight * 10) / 10, dirt: Math.round(this.cond.dirt * 10) / 10 };
+    ld.patch('pet', 'main', { needs, xp: this.pet.xp, drives, habits: this.habits, condition }, DEFAULT_PET);
   }
 
   private learn(kind: 'food' | 'throw' | 'pet', arg?: string) {
@@ -685,6 +737,13 @@ export class OverlayEngine {
     if (this.catVisible) {
       s = this.sim.update(dt);
       this.snap = s;
+      if (s.mode !== this.prevMode) {
+        if (s.mode === 'wet' && this.prevMode !== 'bath') this.cond.dirt -= 45;
+        this.prevMode = s.mode ?? '';
+        this.clampCond();
+      }
+      if (s.mode === 'warm') this.cond.dirt += dt * 0.08;
+      this.tickCondition();
       this.view.x = s.x * this.W;
       this.view.y = this.sim.abs;
       if (this.sim.gone) {
@@ -766,6 +825,9 @@ export class OverlayEngine {
       case 'dust':
         this.fx.emit('dust', this.view.x, this.groundY - this.view.y - 2, 10, { speed: 1.6 });
         break;
+      case 'bath':
+        if (r < dt * 26) this.fx.emit('sparkle', this.view.x + rnd(-24, 24) * S, this.groundY - this.view.y - rnd(4, 44) * S, 1, { color: pick(['#ffffff', '#cfe9ff', '#a8d8ff']), vy: -rnd(20, 60), max: rnd(0.6, 1.2) });
+        break;
       case 'purr':
         if (r < dt * 2.2) this.fx.emit('heart', head.x + rnd(-6, 6) * S, head.y - 4 * S, 1, { spread: 0.4, speed: 0.5 });
         break;
@@ -777,6 +839,8 @@ export class OverlayEngine {
         break;
     }
     if (s.mood === 'love' && r < dt * 4) this.fx.emit('heart', head.x, head.y, 1);
+    // a very dirty cat gets wavy stink lines
+    if (this.cond.dirt > 75 && r < dt * 1.3) this.fx.emit('dust', this.view.x + rnd(-18, 18) * S, this.groundY - this.view.y - rnd(30, 46) * S, 1, { color: '#9fb07e', vy: -rnd(18, 30), vx: rnd(-6, 6), max: 1.6, size: 1.6 });
     if (this.musicOn && s.fx !== 'notes' && r < dt * 0.4) this.fx.emit('note', this.view.x + rnd(-30, 30) * S, this.groundY - 45 * S, 1);
   }
 
@@ -828,7 +892,7 @@ export class OverlayEngine {
       const nc = this.natCtx;
       nc.setTransform(1, 0, 0, 1, 0, 0);
       nc.clearRect(0, 0, this.nat.width, this.nat.height);
-      drawCat(nc, pose, this.pet.accessory, (c, an) => this.microAnimate(c, an, pose, s, t));
+      drawCat(nc, pose, this.pet.accessory, (c, an) => this.microAnimate(c, an, pose, s, t), this.pet.breed);
       this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
       this.offCtx.imageSmoothingEnabled = false;
@@ -841,8 +905,9 @@ export class OverlayEngine {
       // breathing while it sits about
       const calm = ['idle', 'sit', 'beg', 'wait', 'peek', 'edgepeek', 'greet', 'groom'].includes(s.mode ?? '');
       const breath = calm ? Math.sin(t * 2.6) : 0;
-      const bsx = s.sx * (1 - 0.006 * breath);
-      const bsy = s.sy * (1 + 0.014 * breath);
+      const ch = this.chonk;
+      const bsx = s.sx * (1 - 0.006 * breath) * (1 + 0.17 * ch);
+      const bsy = s.sy * (1 + 0.014 * breath) * (1 - 0.03 * ch);
       // soft shadow on the ground
       const surf = onWall ? -999 : this.surfaceUnder(cx, this.view.y);
       const shadowW = a.w * S * 0.36 * Math.max(0.4, 1 - (this.view.y - surf) / (200 * S));
@@ -943,6 +1008,16 @@ export class OverlayEngine {
       }
     }
 
+    // -- how it is looked after shows: sleepy lids, droopy ears, a dusty coat --
+    const n = currentNeeds(this.needs, Date.now(), this.sleeping);
+    const acc0 = accById(this.pet.accessory);
+    const hatOn0 = !!acc0 && (acc0.slot === 'hat' || acc0.slot === 'ear');
+    applyLooks(c, a, {
+      tired: plainEyes && n.energy < 22 && s.mode !== 'sleep',
+      droopy: (n.fullness < 25 || n.happiness < 25) && !hatOn0 && !onWall,
+      dirt: this.cond.dirt,
+    });
+
     // -- ear twitch (not under a hat or bow) --
     const acc = accById(this.pet.accessory);
     const hatOn = acc && (acc.slot === 'hat' || acc.slot === 'ear');
@@ -988,6 +1063,7 @@ export class OverlayEngine {
   }
   private earTmp: HTMLCanvasElement | null = null;
 
+
   /**
    * Move both pupils one pixel towards where the cat is looking. The eye boxes
    * stored with the sprites can be a pixel off, so find the dark pupil pixels
@@ -1003,7 +1079,7 @@ export class OverlayEngine {
       for (let j = 0; j < rh; j++)
         for (let i = 0; i < rw; i++) {
           const k = (j * rw + i) * 4;
-          if (d[k + 3] > 200 && d[k] + d[k + 1] + d[k + 2] < 260) {
+          if (d[k + 3] > 200 && d[k] === 0x2a && d[k + 1] === 0x14 && d[k + 2] === 0x38) {
             x0 = Math.min(x0, i); x1 = Math.max(x1, i);
             y0 = Math.min(y0, j); y1 = Math.max(y1, j);
           }

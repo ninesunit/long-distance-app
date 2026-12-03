@@ -107,6 +107,17 @@ export interface PetData {
   drives?: Drives;
   /** What the cat has learned from how it is treated. */
   habits?: Habits;
+  /** Coat (see lib/coat.ts); missing = the original lilac. */
+  breed?: string;
+  /** How it is being looked after: shows in how it looks. */
+  condition?: Condition;
+  /** Set when someone gives it a bath (from either computer). */
+  bathAt?: number;
+}
+
+export interface Condition {
+  weight: number; // 0-100, 50 is healthy; overfeeding makes it chonky
+  dirt: number; // 0-100; baths and splashes clean it
 }
 
 export interface Drives {

@@ -189,6 +189,14 @@ async function launch(profile) {
     await until(async () => (await leader.evaluate(() => window.__ldEngine.sim.mode)) === 'chase', 4000, 'chase');
     ok('cat chases the partner\'s laser dot', true);
 
+    // ---- a bath and a new coat, given from the computer without the cat ----
+    const otherHub = leader === ovA ? hubB : hubA;
+    await leader.evaluate(() => { window.__ldEngine.cond.dirt = 80; });
+    await otherHub.evaluate(() => window.ld.patch('pet', 'main', { bathAt: Date.now(), breed: 'tuxedo' }));
+    await until(async () => (await leader.evaluate(() => window.__ldEngine.sim.mode)) === 'bath', 8000, 'bath');
+    const after = await leader.evaluate(() => ({ dirt: window.__ldEngine.cond.dirt, breed: window.__ldEngine.pet.breed }));
+    ok('a bath from the partner\'s computer washes the cat', after.dirt < 5 && after.breed === 'tuxedo', `dirt ${after.dirt}, coat ${after.breed}`);
+
     // ---- music state is shared ----
     await hubA.evaluate(() => window.ld.put('couple', 'player', { songId: null, playing: false, pos: 12, at: Date.now(), by: 'x' }));
     await until(async () => (await hubB.evaluate(() => window.ld.get('couple', 'player')))?.data.pos === 12, 6000, 'player');

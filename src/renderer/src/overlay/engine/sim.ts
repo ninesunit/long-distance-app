@@ -54,7 +54,8 @@ export type Mode =
   | 'edgepeek' // peeking back in from the bezel
   | 'wallclimb' // climbing up the side of the screen
   | 'wallhang'
-  | 'wallslide';
+  | 'wallslide'
+  | 'bath'; // being bathed (not thrilled about it)
 
 export interface ToyView {
   id: string;
@@ -103,6 +104,8 @@ export interface SimEnv {
   spawnToy?: (kind: ToyKind, x: number) => string;
   /** Local hour, overridable for tests. */
   hour?: () => number;
+  /** 0 = normal build, 1 = very chonky (walks slower, waddles). */
+  chonk?: () => number;
 }
 
 export interface Drives {
@@ -484,6 +487,18 @@ export class PetSim {
     this.toyId = toyId;
     const side = x > this.x ? -1 : 1;
     this.walkTo(x + side * this.catW * 0.42, { mode: 'eat', dur: 3.4, toyId }, true);
+  }
+
+  /** Someone gave it a bath: bubbles, a grumpy face, then a big shake. */
+  bath() {
+    if (this.gone || ['held', 'fall', 'jump', 'leave'].includes(this.mode)) return;
+    this.plan = null;
+    if (this.perch) this.dropFromHere();
+    else {
+      this.set('bath', 3.2);
+      this.say('grumpy', 3);
+      this.env.sound('splash');
+    }
   }
 
   /** Called back and forth too often: sit down, dizzy and grumpy. */
@@ -1171,6 +1186,14 @@ export class PetSim {
       case 'gone':
         this.pose = 'sit';
         break;
+      case 'bath': {
+        this.pose = 'sit';
+        this.sy = 1 - 0.04 * Math.abs(Math.sin(this.t * 5));
+        this.x += Math.sin(this.t * 33) * 0.4;
+        this.fx = 'bath';
+        if (this.t > this.dur) this.set('wet', 1.4);
+        break;
+      }
       case 'purr': {
         // eyes closed, chin up, a fast little rumble
         this.pose = 'sit_happy';
@@ -1323,7 +1346,8 @@ export class PetSim {
       }
       case 'walk':
       case 'run': {
-        const speed = (this.mode === 'run' ? 100 : 36) * S;
+        const chonk = this.env.chonk?.() ?? 0;
+        const speed = (this.mode === 'run' ? 100 : 36) * S * (1 - 0.22 * chonk);
         const to = this.plan?.toX ?? this.x;
         const dir = Math.sign(to - this.x);
         this.facing = dir >= 0 ? 1 : -1;
@@ -1332,6 +1356,8 @@ export class PetSim {
         this.pose = WALK[Math.floor(this.animT * fps) % 4];
         if (this.mode === 'run') this.y = Math.abs(Math.sin(this.animT * fps * Math.PI * 0.5)) * 3 * S;
         else this.y = 0;
+        // a well-fed cat waddles
+        if (chonk > 0.2) this.rot = chonk * 0.055 * Math.sin(this.animT * fps * Math.PI * 0.5);
         if (Math.abs(to - this.x) < 1) {
           this.y = 0;
           this.arrive();

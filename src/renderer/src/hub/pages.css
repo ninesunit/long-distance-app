@@ -234,6 +234,34 @@ svg.ctl.white {
   filter: grayscale(1);
   cursor: not-allowed;
 }
+.coat-item .cat-preview {
+  width: 84px;
+  height: 64px;
+  margin: auto 0 0;
+}
+.coat-item {
+  height: 112px;
+}
+.cond-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  border: 2px solid var(--ink-12);
+}
+.cond-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 78px;
+}
+.cond-item b.warn {
+  color: #b5763a;
+}
+.cond-row .btn {
+  margin-left: auto;
+}
 .ward-none {
   margin: auto 0;
   font-family: var(--font-display);

@@ -2,6 +2,7 @@
 
 import anchorsJson from '../../../../assets/sprites/cat/anchors.json';
 import type { ToyKind } from '@shared/types';
+import { coatImage, tintEyes } from './coat';
 
 export interface Anchor {
   eyes: { x: number; y: number }[];
@@ -108,14 +109,17 @@ export function drawCat(
   pose: string,
   accessory: string | null,
   /** Runs after the body is drawn and before the accessory (for eye and ear tweaks). */
-  post?: (ctx: CanvasRenderingContext2D, a: Anchor) => void
+  post?: (ctx: CanvasRenderingContext2D, a: Anchor) => void,
+  breed?: string | null
 ): boolean {
   const base = pose.split('_')[0];
   const a = ANCHORS[base];
-  const im = img(catPath(pose)) ?? img(catPath(base));
+  const exact = img(catPath(pose));
+  const im = exact ?? img(catPath(base));
   if (!im || !a) return false;
-  ctx.drawImage(im, 0, 0);
+  ctx.drawImage(coatImage(im, exact ? pose : base, a, breed), 0, 0);
   post?.(ctx, a);
+  if (!pose.includes('_')) tintEyes(ctx, a, breed);
   const acc = accById(accessory);
   if (!acc) return true;
   const ai = img(accPath(acc.id));

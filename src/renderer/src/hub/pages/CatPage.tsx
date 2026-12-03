@@ -6,6 +6,7 @@ import { ACCESSORIES, TOYS, toyDef, toyPath, accPath, type ToyCategory } from '.
 import { currentNeeds, levelProgress, moodOf, DEFAULT_PET } from '../../lib/needs';
 import { Bar, CatPreview, Icon, PageHeader, Segmented, rise, stagger } from '../../ui/kit';
 import { ago } from '../../lib/time';
+import { BREEDS, breedById } from '../../lib/coat';
 import type { HubPage, PetData, Toy } from '@shared/types';
 
 const CATS: { id: ToyCategory; label: string }[] = [
@@ -30,6 +31,23 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
   const lp = levelProgress(pet.xp);
   const mood = moodOf(needs);
   const shown = hoverAcc === undefined ? pet.accessory : hoverAcc;
+  const [hoverBreed, setHoverBreed] = useState<string | undefined>(undefined);
+  const shownBreed = hoverBreed ?? pet.breed;
+  const cond = pet.condition ?? { weight: 50, dirt: 10 };
+  const chonk = Math.max(0, Math.min(1, (cond.weight - 62) / 28));
+  const build = cond.weight >= 80 ? 'Chonky' : cond.weight >= 64 ? 'A bit round' : 'Healthy';
+  const coat = cond.dirt >= 70 ? 'Filthy' : cond.dirt >= 35 ? 'Dusty' : 'Clean';
+  const [bathing, setBathing] = useState(false);
+  const bath = () => {
+    ld.patch('pet', 'main', { bathAt: Date.now() }, DEFAULT_PET);
+    play('splash');
+    setBathing(true);
+    setTimeout(() => setBathing(false), 2400);
+  };
+  const setBreed = (id: string) => {
+    ld.patch('pet', 'main', { breed: id }, DEFAULT_PET);
+    play('sparkle');
+  };
 
   const setAcc = (id: string | null) => {
     ld.patch('pet', 'main', { accessory: id }, DEFAULT_PET);
@@ -50,7 +68,7 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
         <motion.section className="card cat-stage" variants={rise}>
           <div className="cat-stage-bg" />
           <div className="cat-stage-cat">
-            <CatPreview accessory={shown} scale={5} />
+            <CatPreview accessory={shown} breed={shownBreed} chonk={chonk} dirt={cond.dirt} scale={5 - 0.9 * chonk} />
           </div>
           <div className="cat-stage-info">
             {editing ? (
@@ -119,8 +137,52 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
               </motion.button>
             ))}
           </div>
+          <div className="cond-row">
+            <div className="cond-item">
+              <span className="faint small">Build</span>
+              <b>{build}</b>
+            </div>
+            <div className="cond-item">
+              <span className="faint small">Coat</span>
+              <b className={coat !== 'Clean' ? 'warn' : ''}>{coat}</b>
+            </div>
+            <motion.button className="btn sm" onClick={bath} whileTap={{ scale: 0.94 }} disabled={bathing}>
+              {bathing ? 'Splish splash' : 'Give a bath'}
+            </motion.button>
+          </div>
+          <div className="faint small">
+            {chonk > 0 ? 'Treats while it is already full make it round. Play works it off. ' : ''}
+            Ears droop when it is hungry or lonely, and it looks sleepy when tired.
+          </div>
         </motion.section>
       </div>
+
+      <motion.section className="card" variants={rise}>
+        <div className="row section-head">
+          <h3>Coat</h3>
+          <span className="muted small">Hover to preview. Changes on both desktops.</span>
+        </div>
+        <div className="wardrobe coats" onMouseLeave={() => setHoverBreed(undefined)}>
+          {BREEDS.map((b) => {
+            const on = breedById(pet.breed).id === b.id;
+            return (
+              <motion.button
+                key={b.id}
+                className={`ward-item coat-item ${on ? 'on' : ''}`}
+                onMouseEnter={() => setHoverBreed(b.id)}
+                onClick={() => setBreed(b.id)}
+                whileHover={{ y: -3 }}
+                whileTap={{ scale: 0.94 }}
+                title={b.desc}
+              >
+                <CatPreview accessory={null} breed={b.id} scale={1.6} />
+                <span>{b.label}</span>
+                {on && <motion.i layoutId="coat-check" className="ward-check" />}
+              </motion.button>
+            );
+          })}
+        </div>
+      </motion.section>
 
       <motion.section className="card" variants={rise}>
         <div className="row section-head">

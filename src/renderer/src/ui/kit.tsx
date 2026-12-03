@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { iconPath, drawCat, ANCHORS, preloadAll } from '../lib/sprites';
+import { applyLooks } from '../lib/looks';
 import { play } from '../lib/sfx';
 
 export function Icon({ name, size = 22, className = '' }: { name: string; size?: number; className?: string }) {
@@ -135,8 +136,15 @@ export function CatPreview({
   pose: forcedPose,
   className = '',
   onClick,
+  breed,
+  chonk = 0,
+  dirt = 0,
 }: {
   accessory: string | null;
+  breed?: string;
+  /** 0..1, how well fed it looks. */
+  chonk?: number;
+  dirt?: number;
   scale?: number;
   pose?: string;
   className?: string;
@@ -148,6 +156,12 @@ export function CatPreview({
   happyRef.current = happyUntil;
   const accRef = useRef(accessory);
   accRef.current = accessory;
+  const breedRef = useRef(breed);
+  breedRef.current = breed;
+  const chonkRef = useRef(chonk);
+  chonkRef.current = chonk;
+  const dirtRef = useRef(dirt);
+  dirtRef.current = dirt;
   useEffect(() => {
     let raf = 0;
     let t0 = performance.now();
@@ -172,7 +186,7 @@ export function CatPreview({
       const a = ANCHORS[base];
       if (!a) return;
       oc.clearRect(0, 0, 96, 80);
-      if (!drawCat(oc, pose, accRef.current)) return;
+      if (!drawCat(oc, pose, accRef.current, dirtRef.current >= 35 ? (cc, an) => applyLooks(cc, an, { dirt: dirtRef.current }) : undefined, breedRef.current)) return;
       const dpr = devicePixelRatio || 1;
       const W = c.clientWidth * dpr;
       const H = c.clientHeight * dpr;
@@ -185,7 +199,7 @@ export function CatPreview({
       const bounce = happy ? Math.abs(Math.sin((now - t0) / 120)) * 3 : 0;
       const s = scale * dpr;
       ctx.translate(W / 2, H - 6 * dpr - bounce * dpr);
-      ctx.scale(s, s * breathe);
+      ctx.scale(s * (1 + 0.17 * chonkRef.current), s * breathe * (1 - 0.03 * chonkRef.current));
       ctx.drawImage(off, -Math.round(a.w / 2), -(a.foot + 1));
     };
     raf = requestAnimationFrame(loop);

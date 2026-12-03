@@ -121,7 +121,7 @@ export default function Home({ go }: { go: (p: HubPage, arg?: any) => void }) {
           </div>
         </div>
         <motion.div className="home-hero-cat" whileHover={{ scale: 1.04 }} onDoubleClick={() => go('cat')}>
-          <CatPreview accessory={pet.accessory} scale={3.2} />
+          <CatPreview accessory={pet.accessory} breed={pet.breed} scale={3.2} />
           <div className="home-hero-catname">
             {pet.name} <span className="faint">Lv {level(pet.xp)}</span>
           </div>
