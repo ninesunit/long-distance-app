@@ -40,6 +40,12 @@ export interface Rec<T = any> {
   hlc: string; // hybrid logical clock stamp of this version
   origin: string; // deviceId that wrote this version
   deleted?: boolean;
+  /**
+   * Per-field stamps (top-level keys of data). A field missing here was written
+   * at `hlc`. Lets two computers change different fields of one record at the
+   * same time without one overwriting the other.
+   */
+  fh?: Record<string, string>;
 }
 
 export type StatusValue = 'free' | 'busy' | 'missing' | 'sleeping' | 'away';
@@ -142,12 +148,17 @@ export interface Needs {
   energy: number;
   happiness: number;
   at: number; // ms timestamp these values were computed at
+  /** When something last really changed them (food, play, a nap), not just time passing. */
+  cared?: number;
 }
 
 export interface PetData {
   name: string;
   accessory: string | null;
+  /** XP from before 1.8.1 (kept as a floor; it only ever goes up). */
   xp: number;
+  /** XP earned on each computer (deviceId), so care on both sides adds up. */
+  xpBy?: Record<string, number>;
   needs: Needs;
   born: number;
   /** Inner drives (0-100) that pick what the cat feels like doing. */

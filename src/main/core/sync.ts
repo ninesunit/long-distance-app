@@ -60,7 +60,7 @@ export class Sync extends EventEmitter {
     // keeps a paced transfer moving if an ack ever goes missing
     setInterval(() => this.sending.size && this.pump(), 2000).unref?.();
     store.on('change', (c: StoreChange) => {
-      if (!c.remote && this.link.connected) this.link.send({ t: 'sync/recs', recs: [c.rec] });
+      if ((!c.remote || c.resend) && this.link.connected) this.link.send({ t: 'sync/recs', recs: [c.rec] });
       if (c.remote) this.noteRefs([c.rec]);
     });
   }

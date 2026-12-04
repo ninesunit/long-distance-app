@@ -4,7 +4,7 @@ import { ld, bus, useCollection, useIdentity, useNow, useRecord } from '../../li
 import type { CatHome } from '@shared/types';
 import { play } from '../../lib/sfx';
 import { ACCESSORIES, TOYS, toyDef, toyPath, accPath, type ToyCategory } from '../../lib/sprites';
-import { currentNeeds, levelProgress, moodOf, DEFAULT_PET } from '../../lib/needs';
+import { currentNeeds, levelProgress, moodOf, petXp, DEFAULT_PET } from '../../lib/needs';
 import { Bar, CatPreview, Icon, PageHeader, Segmented, rise, stagger } from '../../ui/kit';
 import { ago } from '../../lib/time';
 import { BREEDS, breedById } from '../../lib/coat';
@@ -43,7 +43,7 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
     return f && (f[1] ?? 0) >= 3 ? toyDef(f[0])?.label ?? null : null;
   }, [pet.habits]);
   const needs = currentNeeds(pet.needs, now);
-  const lp = levelProgress(pet.xp);
+  const lp = levelProgress(petXp(pet));
   const mood = moodOf(needs);
   const shown = hoverAcc === undefined ? pet.accessory : hoverAcc;
   const [hoverBreed, setHoverBreed] = useState<string | undefined>(undefined);

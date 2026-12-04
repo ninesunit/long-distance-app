@@ -14,6 +14,7 @@ export function currentNeeds(n: Needs, now = Date.now(), sleeping = false): Need
     happiness: clamp(n.happiness - DECAY.happiness * h),
     energy: clamp(n.energy + (sleeping ? SLEEP_GAIN : -DECAY.energy) * h),
     at: now,
+    ...(n.cared ? { cared: n.cared } : {}),
   };
 }
 
@@ -24,7 +25,16 @@ export function bump(n: Needs, d: Partial<Omit<Needs, 'at'>>): Needs {
     happiness: clamp(n.happiness + (d.happiness ?? 0)),
     energy: clamp(n.energy + (d.energy ?? 0)),
     at: n.at,
+    ...(n.cared ? { cared: n.cared } : {}),
   };
+}
+
+/** All XP the cat has: the pre-1.8.1 total plus what each computer has added since. */
+export function petXp(p: { xp?: number; xpBy?: Record<string, number> } | null | undefined): number {
+  if (!p) return 0;
+  let n = p.xp ?? 0;
+  for (const v of Object.values(p.xpBy ?? {})) n += v || 0;
+  return n;
 }
 
 export function level(xp: number) {

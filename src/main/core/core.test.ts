@@ -55,6 +55,73 @@ describe('DocStore', () => {
     s2.compact();
     expect(new DocStore(dir, 'dev-a').get('notes', 'n1')?.data.text).toBe('new');
   });
+
+  // two computers, records passed by hand both ways
+  const swap = (x: DocStore, y: DocStore) => {
+    const xs = x.all();
+    const ys = y.all();
+    y.applyRemote(xs);
+    x.applyRemote(ys);
+    // anything re-stamped on the way goes back once more
+    y.applyRemote(x.all());
+    x.applyRemote(y.all());
+  };
+  const pet = (o: any = {}) => ({ name: 'Mochi', accessory: null, xp: 0, born: 1, needs: { fullness: 50, thirst: 50, energy: 50, happiness: 50, at: 1 }, ...o });
+
+  it('merges different fields changed on both computers (accessory vs needs)', () => {
+    const a = new DocStore(tmp(), 'dev-a');
+    const b = new DocStore(tmp(), 'dev-b');
+    a.put('pet', 'main', pet({ xp: 100 }));
+    swap(a, b);
+    a.patch('pet', 'main', { accessory: 'bow' });
+    b.patch('pet', 'main', { needs: { fullness: 99, thirst: 99, energy: 99, happiness: 99, at: Date.now(), cared: Date.now() } }); // later stamp, whole needs save
+    swap(a, b);
+    for (const s of [a, b]) {
+      expect(s.get('pet', 'main')!.data.accessory).toBe('bow');
+      expect(s.get('pet', 'main')!.data.needs.fullness).toBe(99);
+    }
+  });
+
+  it("a new computer's default cat never overwrites the real one", () => {
+    const a = new DocStore(tmp(), 'dev-a');
+    a.put('pet', 'main', pet({ xp: 900, accessory: 'crown', name: 'Bean', breed: 'tuxedo' }));
+    const b = new DocStore(tmp(), 'dev-b');
+    b.patch('pet', 'main', {}, pet()); // created later, before sync
+    swap(a, b);
+    for (const s of [a, b]) {
+      const d = s.get('pet', 'main')!.data;
+      expect([d.xp, d.accessory, d.name, d.breed]).toEqual([900, 'crown', 'Bean', 'tuxedo']);
+    }
+  });
+
+  it('XP never goes down, and an old reset in the log is undone on load', () => {
+    const dir = tmp();
+    const a = new DocStore(dir, 'dev-a');
+    a.put('pet', 'main', pet({ xp: 640 }));
+    // what an older version did after an update: write the whole pet with xp 0
+    fs.appendFileSync(path.join(dir, 'records.jsonl'), JSON.stringify({ col: 'pet', id: 'main', data: pet({ xp: 0 }), hlc: HLC.format(Date.now() + 5000, 0, 'dev-a'), origin: 'dev-a' }) + '\n');
+    expect(new DocStore(dir, 'dev-a').get('pet', 'main')!.data.xp).toBe(640);
+    a.put('pet', 'main', pet({ xp: 0 }));
+    expect(a.get('pet', 'main')!.data.xp).toBe(640);
+  });
+
+  it('care done while apart is kept: XP adds up and the real care beats a stale copy', () => {
+    const a = new DocStore(tmp(), 'dev-a');
+    const b = new DocStore(tmp(), 'dev-b');
+    a.put('pet', 'main', pet({ xp: 100 }));
+    swap(a, b);
+    // apart: A feeds the cat; B just wakes up later with its old numbers
+    a.patch('pet', 'main', { needs: { fullness: 95, thirst: 90, energy: 80, happiness: 90, at: Date.now(), cared: Date.now() }, xpBy: { 'dev-a': 30 } });
+    b.patch('pet', 'main', { needs: { fullness: 40, thirst: 40, energy: 40, happiness: 40, at: Date.now() + 1000 }, xpBy: { 'dev-b': 5 } });
+    swap(a, b);
+    for (const s of [a, b]) {
+      const d = s.get('pet', 'main')!.data;
+      expect(d.needs.fullness).toBe(95);
+      expect(d.xpBy).toEqual({ 'dev-a': 30, 'dev-b': 5 });
+      expect(d.xp).toBe(100);
+    }
+    expect(JSON.stringify(a.get('pet', 'main')!.data.needs)).toBe(JSON.stringify(b.get('pet', 'main')!.data.needs));
+  });
 });
 
 interface Node {
@@ -243,5 +310,23 @@ describe('Link + Sync', () => {
     b.store.put('notes', 'while-down', { text: 'x' });
     await until(() => a.link.connected && b.link.connected, 8000);
     await until(() => !!a.store.get('notes', 'while-down'));
+  });
+
+  it("after a dropout both sides end up with each other's pet changes", async () => {
+    const { a, b, pb } = await makePair();
+    a.link.setDialer(tcpDialer('127.0.0.1', pb));
+    await until(() => a.link.connected && b.link.connected);
+    a.store.put('pet', 'main', { name: 'Mochi', accessory: null, xp: 50, born: 1, needs: { fullness: 50, thirst: 50, energy: 50, happiness: 50, at: 1 } });
+    await until(() => !!b.store.get('pet', 'main'));
+    b.link.disconnect('test');
+    await until(() => !a.link.connected || !b.link.connected);
+    a.store.patch('pet', 'main', { xpBy: { aaaa: 12 }, needs: { fullness: 90, thirst: 90, energy: 90, happiness: 90, at: Date.now(), cared: Date.now() } });
+    b.store.patch('pet', 'main', { accessory: 'bow', xpBy: { bbbb: 7 } });
+    await until(() => a.link.connected && b.link.connected, 8000);
+    const ok = (s: DocStore) => {
+      const d = s.get('pet', 'main')?.data;
+      return d?.accessory === 'bow' && d?.xpBy?.aaaa === 12 && d?.xpBy?.bbbb === 7 && d?.needs.fullness === 90;
+    };
+    await until(() => ok(a.store) && ok(b.store), 8000);
   });
 });

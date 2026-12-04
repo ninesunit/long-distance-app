@@ -13,7 +13,7 @@ import { decodeInvite, encodeInvite, keyKind, mintJoinKey, newCoupleSecret } fro
 import type { SettingsStore } from '../settings';
 import type { Identity, NetStatus, PetData, Person } from '../../shared/types';
 
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.8.1';
 
 export class Core extends EventEmitter {
   readonly store: DocStore;
@@ -88,7 +88,9 @@ export class Core extends EventEmitter {
       else if (me.data.name !== s.name) this.store.patch<Person>('people', s.deviceId, { name: s.name });
     }
     if (!this.store.get<PetData>('pet', 'main') && s.couple) {
-      this.store.put<PetData>('pet', 'main', {
+      // defaults only: patch() gives them the lowest stamps, so if the
+      // partner already has a cat, theirs wins as soon as it syncs
+      this.store.patch<PetData>('pet', 'main', {}, {
         name: 'Mochi',
         accessory: null,
         xp: 0,

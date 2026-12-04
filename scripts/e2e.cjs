@@ -284,6 +284,24 @@ async function launch(profile) {
     const after = await leader.evaluate(() => ({ dirt: window.__ldEngine.cond.dirt, breed: window.__ldEngine.pet.breed }));
     ok('a bath from the partner\'s computer washes the cat', after.dirt < 5 && after.breed === 'tuxedo', `dirt ${after.dirt}, coat ${after.breed}`);
 
+    // ---- an accessory picked on one side shows on both, even while the cat's
+    // needs keep being saved on the other (that used to undo it) ----
+    {
+      const holder = (await vis(ovA)) ? ovA : ovB;
+      const picker = holder === ovA ? hubB : hubA;
+      const total = (h) => h.evaluate(async () => { const p = (await window.ld.get('pet', 'main')).data; return (p.xp || 0) + Object.values(p.xpBy || {}).reduce((a, b) => a + b, 0); });
+      const xpBefore = await total(hubA);
+      await picker.evaluate(() => window.ld.patch('pet', 'main', { accessory: 'bow' }));
+      // the cat's computer saves its needs right after (fed, petted...)
+      await holder.evaluate(() => { const e = window.__ldEngine; e['feed']({ happiness: 3 }, 2); e['persistPet'](true); });
+      await wait(3000);
+      const acc = await Promise.all([hubA, hubB].map((h) => h.evaluate(async () => (await window.ld.get('pet', 'main')).data.accessory)));
+      const worn = await holder.evaluate(() => window.__ldEngine.pet.accessory);
+      ok('an accessory picked on one computer shows on both', acc[0] === 'bow' && acc[1] === 'bow' && worn === 'bow', `hubs ${acc.join('/')} cat ${worn}`);
+      const xpAfter = await Promise.all([hubA, hubB].map(total));
+      ok('XP earned is kept on both computers', xpAfter[0] >= xpBefore + 2 && xpAfter[0] === xpAfter[1], `${xpBefore} -> ${xpAfter.join('/')}`);
+    }
+
     // ---- couple features ----
     const idB2 = await hubB.evaluate(() => window.ld.identity());
     await hubB.evaluate((me) => window.ld.patch('people', me, { flag: 'gaming', flagAt: Date.now() }), idB2.deviceId);
@@ -481,8 +499,9 @@ async function launch(profile) {
       const wish = await here.evaluate(() => window.__ldEngine['wanderWish']());
       ok('the cat wants to wander off when you are away and your partner is around', wish > 0, `weight ${wish}`);
       await here.evaluate(() => window.__ldEngine.sim.wander());
+      // (it may head straight back with a parcel, so catch the wander on its way in)
       let how = null;
-      await until(async () => (how = await there.evaluate(() => window.__ldEngine['catHome']?.how)) && (await vis(there)) && !(await vis(here)), 20000, 'wandered over').catch(() => {});
+      await until(async () => (how = await there.evaluate(() => window.__ldEngine['catHome']?.how)) === 'wander', 20000, 'wandered over').catch(() => {});
       let toast = false;
       try { await there.waitForSelector('.ov-toast:has-text("wandered over")', { timeout: 6000 }); toast = true; } catch {}
       ok('it wanders over to the partner and they are told', how === 'wander' && toast, `how=${how} toast=${toast}`);

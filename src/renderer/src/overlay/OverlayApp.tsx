@@ -468,7 +468,7 @@ export default function OverlayApp() {
       if (!getCached('pet', 'main') && engine.current?.authority) {
         ld.get('pet', 'main').then((r: any) => {
           if (!r)
-            ld.put('pet', 'main', {
+            ld.patch('pet', 'main', {}, {
               name: 'Mochi',
               accessory: null,
               xp: 0,

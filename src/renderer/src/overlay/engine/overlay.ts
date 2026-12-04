@@ -11,7 +11,7 @@ import { applyLooks } from '../../lib/looks';
 import { ENVELOPE, FILE, PARCEL, randomTrinket, trinketUrl, type Trinket } from '../../lib/trinkets';
 import { favouriteOf } from '../../lib/couple';
 import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor } from '../../lib/sprites';
-import { currentNeeds, bump, level, DEFAULT_PET } from '../../lib/needs';
+import { currentNeeds, bump, level, petXp, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
 import { play } from '../../lib/sfx';
 import { PetSim, type ToyView, type LedgeView, type CursorView } from './sim';
@@ -457,7 +457,11 @@ export class OverlayEngine {
   setPet(rec: Rec<PetData> | undefined) {
     if (!rec) return;
     const prevAcc = this.pet.accessory;
-    this.pet = rec.data;
+    // keep XP earned here that is not saved yet
+    const mine = this.pet.xpBy ?? {};
+    const xpBy = { ...(rec.data.xpBy ?? {}) };
+    for (const [k, v] of Object.entries(mine)) xpBy[k] = Math.max(xpBy[k] ?? 0, v);
+    this.pet = { ...rec.data, xpBy };
     if (!this.petRecSeen || rec.origin !== this.me || !this.hasCat) {
       // take the stored needs as truth (partner's write or first load)
       this.needs = currentNeeds(rec.data.needs, Date.now(), false);
@@ -470,6 +474,8 @@ export class OverlayEngine {
       }
       if (this.lastFav === undefined) this.lastFav = this.favourite();
     }
+    // care done on the other computer (merged into the record) is newer than ours
+    else if ((rec.data.needs?.cared ?? 0) > (this.needs.cared ?? 0)) this.needs = currentNeeds(rec.data.needs, Date.now(), this.sleeping);
     // a bath from either computer: whoever has the cat does the washing
     const bathAt = rec.data.bathAt ?? 0;
     if (this.bathSeen < 0) this.bathSeen = bathAt;
@@ -488,7 +494,7 @@ export class OverlayEngine {
       play('sparkle');
     }
     this.petRecSeen = true;
-    this.lastLevel = level(rec.data.xp);
+    this.lastLevel = Math.max(this.lastLevel, level(petXp(this.pet)));
   }
 
   setToys(recs: Rec<Toy>[]) {
@@ -599,13 +605,25 @@ export class OverlayEngine {
       this.cond.dirt -= (d.energy ?? 0) * 0.35;
     }
     this.clampCond();
-    this.needs = bump(currentNeeds(this.needs, Date.now(), this.sleeping), d);
-    this.pet = { ...this.pet, xp: this.pet.xp + xp };
+    // `cared` marks these numbers as really changed (not just time passing),
+    // so they beat an older copy when the two computers compare notes
+    this.needs = { ...bump(currentNeeds(this.needs, Date.now(), this.sleeping), d), cared: Date.now() };
+    if (xp > 0) {
+      // each computer only adds to its own counter, so XP earned on both
+      // sides while apart adds up instead of one overwriting the other
+      const by = { ...(this.pet.xpBy ?? {}) };
+      const k = this.me || 'solo';
+      by[k] = (by[k] ?? 0) + xp;
+      this.pet = { ...this.pet, xpBy: by };
+    }
     this.dirtyNeeds++;
   }
 
   private persistPet(force = false) {
     if (!this.hasCat || !this.catVisible) return;
+    // never save before the real record has loaded (that once reset the level
+    // to 0 after an update), and give the partner a moment to send theirs first
+    if (!this.petRecSeen || (!this.connected && Date.now() - this.startedAt < 25_000)) return;
     const now = Date.now();
     if (!force && now - this.lastPersist < 60_000 && this.dirtyNeeds === 0) return;
     if (!force && this.dirtyNeeds > 0 && now - this.lastPersist < 4000) return;
@@ -613,7 +631,7 @@ export class OverlayEngine {
     this.dirtyNeeds = 0;
     const needs = currentNeeds(this.needs, now, this.sleeping);
     this.needs = needs;
-    const lvl = level(this.pet.xp);
+    const lvl = level(petXp(this.pet));
     if (lvl > this.lastLevel) {
       this.lastLevel = lvl;
       this.cb.levelUp(lvl);
@@ -622,7 +640,7 @@ export class OverlayEngine {
     const drives = { play: Math.round(d.play), affection: Math.round(d.affection), curiosity: Math.round(d.curiosity) };
     const condition = { weight: Math.round(this.cond.weight * 10) / 10, dirt: Math.round(this.cond.dirt * 10) / 10 };
     this.decayBond();
-    ld.patch('pet', 'main', { needs, xp: this.pet.xp, drives, habits: this.habits, condition, bond: this.bond, bondAt: this.bondAt }, DEFAULT_PET);
+    ld.patch('pet', 'main', { needs, xpBy: this.pet.xpBy, drives, habits: this.habits, condition, bond: this.bond, bondAt: this.bondAt }, DEFAULT_PET);
   }
 
   private learn(kind: 'food' | 'throw' | 'pet', arg?: string) {

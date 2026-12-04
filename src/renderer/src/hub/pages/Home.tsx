@@ -13,7 +13,7 @@ import {
 import { play } from '../../lib/sfx';
 import { CatPreview, Icon, rise, stagger } from '../../ui/kit';
 import { ago, countdown, daysBetween, greeting, todayKey, fmtDate } from '../../lib/time';
-import { currentNeeds, moodOf, level, DEFAULT_PET } from '../../lib/needs';
+import { currentNeeds, moodOf, level, petXp, DEFAULT_PET } from '../../lib/needs';
 import { questionFor } from '../../lib/questions';
 import type { Answer, CoupleInfo, DatePlan, HubPage, Note, PetData, Person, PlayerState, Song, StatusValue } from '@shared/types';
 
@@ -123,7 +123,7 @@ export default function Home({ go }: { go: (p: HubPage, arg?: any) => void }) {
         <motion.div className="home-hero-cat" whileHover={{ scale: 1.04 }} onDoubleClick={() => go('cat')}>
           <CatPreview accessory={pet.accessory} breed={pet.breed} scale={3.2} />
           <div className="home-hero-catname">
-            {pet.name} <span className="faint">Lv {level(pet.xp)}</span>
+            {pet.name} <span className="faint">Lv {level(petXp(pet))}</span>
           </div>
         </motion.div>
       </motion.section>
