@@ -120,7 +120,9 @@ export default function OverlayApp() {
         }
         if (ev === 'lost') toast({ title: `${cat} came back`, body: `It could not reach ${name}'s screen. The connection may have dropped.`, icon: 'cat' });
         if (ev === 'nocome') toast({ title: `${cat} did not come`, body: `It may be napping or busy on ${name}'s screen. Try again in a moment.`, icon: 'cat' });
-        if (ev === 'flung') toast({ title: `Wheee! ${cat} flew over to ${name}`, body: 'Call it back from the dock, or have them throw it back.', icon: 'cat' });
+        if (ev === 'wandered') toast({ title: `${cat} wandered off to see ${name}`, body: 'It was feeling a bit left alone. Call it back from the dock.', icon: 'cat' });
+        if (ev === 'wanderIn') toast({ title: `${cat} wandered over to you`, body: `It got lonely at ${name}'s. Give it a pat?`, icon: 'cat' });
+                if (ev === 'flung') toast({ title: `Wheee! ${cat} flew over to ${name}`, body: 'Call it back from the dock, or have them throw it back.', icon: 'cat' });
         if (ev === 'flungIn') toast({ title: `${cat} came flying in`, body: `${name} threw it over to you.`, icon: 'cat' });
                 if (ev === 'busy') toast({ title: `${cat} needs a breather`, body: 'It has been called back and forth too often.', icon: 'cat' });
       },

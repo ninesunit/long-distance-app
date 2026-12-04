@@ -53,11 +53,16 @@ function loadApi(): Api | null {
     const addr = (h: any) => String(koffi.address(h));
 
     let cb: any = null;
+    // The callback is registered once, so it must write into the *current*
+    // call's list (it used to keep filling the very first one, which left
+    // every later scan empty and the cat with nothing to climb).
+    let out: ReturnType<Api['list']> = [];
+    let fgId = '';
     return {
       list() {
-        const out: ReturnType<Api['list']> = [];
+        out = [];
         const fg = GetForegroundWindow();
-        const fgId = fg ? addr(fg) : '';
+        fgId = fg ? addr(fg) : '';
         if (!cb)
           cb = koffi.register((h: any) => {
             try {
@@ -137,8 +142,13 @@ export class Desk {
 
   constructor(private send: (s: DeskState) => void, private ownWindows: () => BrowserWindow[]) {}
 
+  /** What the last poll saw, for tests and debugging. */
+  debug: { api: boolean; raw: number; own: number; error?: string; wins?: any[] } = { api: false, raw: 0, own: 0 };
+
   start() {
+    (globalThis as any).__ldDesk = this;
     this.api = loadApi();
+    this.debug.api = !!this.api;
     if (this.timer) clearInterval(this.timer);
     this.timer = setInterval(() => this.poll(), 140);
   }
@@ -166,14 +176,17 @@ export class Desk {
       try {
         const own = this.ownIds();
         const d = appDisplay();
-        const raw = this.api.list().filter((w) => !own.has(w.id));
+        const all = this.api.list();
+        const raw = all.filter((w) => !own.has(w.id));
+        this.debug = { api: true, raw: all.length, own: own.size, wins: raw.slice(0, 12) };
         // Window rects are physical pixels; the overlay works in DIPs.
         const dip = raw.map((w) => {
           const r = screen.screenToDipRect(null, { x: w.l, y: w.t, width: w.r - w.l, height: w.b - w.t });
           return { ...w, l: r.x, t: r.y, r: r.x + r.width, b: r.y + r.height };
         });
         ledges = ledgesFrom(dip, d.workArea).map((l) => ({ ...l, x0: l.x0 + d.workArea.x - d.bounds.x, x1: l.x1 + d.workArea.x - d.bounds.x, y: l.y + d.workArea.y - d.bounds.y }));
-      } catch {
+      } catch (e) {
+        this.debug.error = String(e);
         ledges = [];
       }
     }

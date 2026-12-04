@@ -290,7 +290,7 @@ export interface CatHome {
   /** Something it carries over in its mouth: a letter, parcel or file. */
   carry?: { col: 'notes' | 'gifts'; id: string; kind?: MailKind } | null;
   /** Thrown across: it comes flying in on the other side instead of walking. */
-  how?: 'walk' | 'fling';
+  how?: 'walk' | 'fling' | 'wander';
 }
 
 export interface PetSnap {
@@ -334,7 +334,8 @@ export type LiveMsg =
   | { t: 'cat-refuse'; by: string; secs: number } // the cat is too dizzy to come
   | { t: 'cat-arrived'; by: string; at: number } // the partner's screen got the cat (handshake)
   | { t: 'cat-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; pose?: string } // held against the shared edge: it pokes out on their side
-  | { t: 'toy-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; kind: string };
+  | { t: 'toy-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; kind: string }
+  | { t: 'attn'; by: string; idle: number }; // how long since this person last touched their computer (s)
 
 /** Binary live payload kinds (audio / video frames). */
 export type LiveBinKind = 'walkie-pcm' | 'cam-jpeg';

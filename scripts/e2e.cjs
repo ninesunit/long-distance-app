@@ -129,6 +129,31 @@ async function launch(profile) {
     await ovA.screenshot({ path: path.join(shots, 'a_overlay.png') });
     await ovB.screenshot({ path: path.join(shots, 'b_overlay.png') });
     ok('overlays render', true);
+
+    // ---- real window detection: a plain window on screen becomes a ledge ----
+    {
+      await A.app.evaluate(({ BrowserWindow, screen }) => {
+        const a = screen.getPrimaryDisplay().workArea;
+        // off to the right, clear of the hub windows (a covered top edge is rightly no ledge)
+        const w = new BrowserWindow({ x: a.x + a.width - 460, y: a.y + 240, width: 420, height: 300, title: 'e2e probe', show: true });
+        w.loadURL('data:text/html,<title>e2e probe</title>');
+        w.moveTop();
+        globalThis.__e2eProbe = w;
+      });
+      let found = null;
+      await until(async () => (found = await ovA.evaluate(() => window.__ldEngine['desk'].ledges.find((l) => Math.abs(l.x1 - l.x0 - 420) < 40) ?? null)), 8000, 'probe ledge').catch(() => {});
+      ok('a real window on screen is found as a ledge the cat can climb', !!found, found ? `${Math.round(found.x1 - found.x0)}px wide` : JSON.stringify(await A.app.evaluate(() => globalThis.__ldDesk?.debug)));
+      await A.app.evaluate(() => globalThis.__e2eProbe?.destroy());
+    }
+    // The other checks below must not depend on what windows happen to be open
+    // on this PC, so from here the real window feed is switched off.
+    for (const ov of [ovA, ovB])
+      await ov.evaluate(() => {
+        const e = window.__ldEngine;
+        e.__realSetDesk = e.setDesk.bind(e);
+        e.setDesk = () => {};
+        e.__realSetDesk({ ledges: [], idle: 0, t: Date.now() });
+      });
     // the hub is zoomed out; that must never leak into the overlay (it broke clicks and the laser)
     const zoomInfo = await ovA.evaluate(() => ({ css: innerWidth, screen: window.__ldEngine.W }));
     ok('overlay renders at 100% so clicks and the laser line up', Math.abs(zoomInfo.css - zoomInfo.screen) < 2, `${zoomInfo.css} css px on a ${zoomInfo.screen} px screen`);
@@ -161,7 +186,7 @@ async function launch(profile) {
     });
     await wait(120);
     const spinning = await leader.evaluate(() => Math.abs(window.__ldEngine.sim.rot) > 0.05 && window.__ldEngine.sim.mode === 'fall');
-    ok('a hard throw makes the cat tumble', spinning);
+    ok('a hard throw makes the cat tumble', spinning, spinning ? '' : await leader.evaluate(() => { const s = window.__ldEngine.sim; return JSON.stringify({ mode: s.mode, rot: s.rot, vy: s.vy, abs: s.abs, spin: s.spin, x: s.x, box: window.__ldEngine.catBox }); }));
     await until(async () => (await leader.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing');
     ok('the thrown cat bounces off the walls and lands', true);
 
@@ -193,7 +218,10 @@ async function launch(profile) {
       });
       const how = await catcher.evaluate(() => window.__ldEngine['catHome']?.how);
       ok('a hard throw at the edge sends the cat flying to the other screen', how === 'fling', `how=${how}`);
-      await until(async () => (await catcher.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing after the throw');
+      await until(async () => (await catcher.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing after the throw').catch(async (err) => {
+        console.log('  catcher', await catcher.evaluate(() => { const s = window.__ldEngine.sim; return JSON.stringify({ mode: s.mode, abs: s.abs, x: s.x, y: s.y, vx: s.vx, vy: s.vy, perch: s.perch, anchored: s.anchored }); }));
+        throw err;
+      });
       ok('it flies in and lands on the other side', true);
       // the partner holding it against the edge makes it peek out here
       await catcher.evaluate(() => {
@@ -382,16 +410,12 @@ async function launch(profile) {
       const ground = e.groundY;
       // Ignore the real window feed while the fake window is up: on a machine
       // whose windows are all maximized it keeps reporting "no ledges".
-      const real = e.setDesk.bind(e);
-      e.setDesk = () => {};
+      const real = e.__realSetDesk;
       const put = () => real({ ledges: [{ id: 'e2e-win', x0: 300, x1: 1300, y: ground - 320, front: true }], idle: 0, t: Date.now() });
       put();
       const t = setInterval(put, 100);
       e.sim.goClimb(e.ledgeViews().find((l) => l.id === 'e2e-win'));
-      return () => {
-        clearInterval(t);
-        e.setDesk = real;
-      };
+      return () => clearInterval(t);
     });
     await until(async () => (await ovL.evaluate(() => window.__ldEngine.sim.perch)) === 'e2e-win', 15000, 'perch').catch(async (err) => {
       console.log('  cat state:', JSON.stringify(await ovL.evaluate(() => ({ mode: window.__ldEngine.sim.mode, abs: window.__ldEngine.sim.abs, x: window.__ldEngine.sim.x }))));
@@ -401,10 +425,69 @@ async function launch(profile) {
     ok('the cat jumps up onto a window edge', h > 250, `${h}px up`);
     await ovL.evaluate((stop) => {
       stop();
-      window.__ldEngine.setDesk({ ledges: [], idle: 0, t: Date.now() });
+      window.__ldEngine.__realSetDesk({ ledges: [], idle: 0, t: Date.now() });
     }, stopInject);
     await until(async () => (await ovL.evaluate(() => window.__ldEngine.sim.perch === null && window.__ldEngine.sim.abs < 1)), 6000, 'fall');
     ok('the cat falls back down when the window goes away', true);
+
+    // ---- carry the cat onto a window and let go: it stays sitting up there ----
+    {
+      const stop2 = await ovL.evaluateHandle(() => {
+        const e = window.__ldEngine;
+        const put = () => e.__realSetDesk({ ledges: [{ id: 'e2e-anchor', x0: 300, x1: 1300, y: e.groundY - 320, front: true }], idle: 0, t: Date.now() });
+        e.climb = false; // anchoring must work even with climbing turned off
+        put();
+        const t = setInterval(put, 100);
+        return () => clearInterval(t);
+      });
+      await ovL.evaluate(async () => {
+        const e = window.__ldEngine;
+        e.sim.x = 700;
+        await new Promise((r) => setTimeout(r, 400));
+        const b = e.catBox;
+        const x = b.x + b.w / 2;
+        let y = b.y + b.h / 2;
+        e.pointerDown(x, y, 0);
+        for (let k = 0; k < 20; k++) {
+          y -= 17;
+          e.pointerMove(x, y);
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        await new Promise((r) => setTimeout(r, 250));
+        e.pointerMove(x, y);
+        await new Promise((r) => setTimeout(r, 200));
+        e.pointerUp(x, y);
+      });
+      await wait(4000);
+      const st = await ovL.evaluate(() => ({ anchored: window.__ldEngine.sim.anchored, perch: window.__ldEngine.sim.perch, abs: Math.round(window.__ldEngine.sim.abs) }));
+      ok('a cat carried onto a window and let go stays sitting on it', st.anchored === 'e2e-anchor' && st.perch === 'e2e-anchor' && st.abs > 250, JSON.stringify(st));
+      await ovL.evaluate((stop) => {
+        stop();
+        window.__ldEngine.climb = true;
+        window.__ldEngine.__realSetDesk({ ledges: [], idle: 0, t: Date.now() });
+      }, stop2);
+      await until(async () => (await ovL.evaluate(() => window.__ldEngine.sim.perch === null && window.__ldEngine.sim.abs < 1)), 6000, 'anchor fall');
+    }
+
+    // ---- left alone while the partner is at their computer, it wanders over ----
+    {
+      const here = (await vis(ovA)) ? ovA : ovB;
+      const there = here === ovA ? ovB : ovA;
+      for (const ov of [ovA, ovB]) await ov.evaluate(() => { window.__ldEngine['trips'] = []; window.__ldEngine['refuseUntil'] = 0; });
+      // the partner is active and says so; nobody has touched this PC for 10 minutes
+      await there.evaluate(() => { const e = window.__ldEngine; e.__realSetDesk({ ledges: [], idle: 2, t: Date.now() }); e['lastAttnSend'] = 0; });
+      await here.evaluate(() => window.__ldEngine.__realSetDesk({ ledges: [], idle: 600, t: Date.now() }));
+      await until(async () => (await here.evaluate(() => window.__ldEngine['wanderWish']())) > 0, 20000, 'wander wish').catch(() => {});
+      const wish = await here.evaluate(() => window.__ldEngine['wanderWish']());
+      ok('the cat wants to wander off when you are away and your partner is around', wish > 0, `weight ${wish}`);
+      await here.evaluate(() => window.__ldEngine.sim.wander());
+      let how = null;
+      await until(async () => (how = await there.evaluate(() => window.__ldEngine['catHome']?.how)) && (await vis(there)) && !(await vis(here)), 20000, 'wandered over').catch(() => {});
+      let toast = false;
+      try { await there.waitForSelector('.ov-toast:has-text("wandered over")', { timeout: 6000 }); toast = true; } catch {}
+      ok('it wanders over to the partner and they are told', how === 'wander' && toast, `how=${how} toast=${toast}`);
+      for (const ov of [ovA, ovB]) await ov.evaluate(() => window.__ldEngine.__realSetDesk({ ledges: [], idle: 0, t: Date.now() }));
+    }
 
     // ---- dock folds into a small icon and opens again ----
     const dockA = await A.win('dock.html');

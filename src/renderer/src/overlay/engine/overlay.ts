@@ -77,7 +77,7 @@ export interface EngineCallbacks {
   catHover: (info: { x: number; y: number; name: string } | null) => void;
   levelUp: (lvl: number) => void;
   /** The cat left for, or came back from, the partner's screen; or refused a call. */
-  catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy' | 'lost' | 'nocome' | 'flung' | 'flungIn', secs?: number) => void;
+  catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy' | 'lost' | 'nocome' | 'flung' | 'flungIn' | 'wandered' | 'wanderIn', secs?: number) => void;
   toyThrown?: (kind: string) => void;
   /** The cat found a trinket and dropped it at x. */
   foundGift?: (item: string, x: number) => void;
@@ -173,12 +173,17 @@ export class OverlayEngine {
   /** Held against a side edge, ready to go over (-1 left, 1 right). */
   private edgeHold: 0 | 1 | -1 = 0;
   private edgeNote = '';
+  /** The window edge under the cat you are carrying: let go and it sits there. */
+  private anchorHint: LedgeView | null = null;
   private edgeNoteDir: 0 | 1 | -1 = 0;
   private lastPeekSend = 0;
   /** The partner is holding the cat (or a toy) against our shared edge. */
   private peek: { side: 'left' | 'right'; y: number; t: number; kind?: string; pose?: string; at0: number } | null = null;
   /** Where the last peek was, so a thrown cat flies in at that height. */
   private lastPeekY = 0.4;
+  /** The partner's idle seconds and when we heard it (from their 'attn' pings). */
+  private partnerIdle = { idle: Infinity, at: 0 };
+  private lastAttnSend = 0;
   private awaitArrive = 0;
   private lastAck = 0;
   myHold = false;
@@ -223,11 +228,12 @@ export class OverlayEngine {
       scale: () => this.S,
       groundH: () => this.groundY,
       toys: () => this.toyViews(),
-      ledges: () => (this.climb ? this.ledgeViews() : []),
+      // climbing can be off in settings; a cat you put up there still needs its window
+      ledges: () => (this.climb || this.sim?.anchored ? this.ledgeViews() : []),
       cursor: () => this.cursorView(),
       userIdle: () => this.desk.idle + (Date.now() - this.desk.t) / 1000 * (this.desk.idle > 1 ? 1 : 0),
       laser: () => this.laserTarget(),
-      needs: () => this.needs,
+      needs: () => currentNeeds(this.needs, Date.now(), this.sleeping),
       musicOn: () => this.musicOn,
       sound: (id) => this.sound(id),
       consumeToy: (id) => {
@@ -237,7 +243,13 @@ export class OverlayEngine {
       },
       moveToy: (id, x, final) => this.moveToy(id, x, final),
       feed: (d, xp) => this.feed(d, xp),
-      setSleeping: (on) => (this.sleeping = on),
+      setSleeping: (on) => {
+        if (on === this.sleeping) return;
+        // settle the time so far at the old rate before switching (or a nap gains nothing)
+        this.needs = currentNeeds(this.needs, Date.now(), this.sleeping);
+        this.sleeping = on;
+        this.dirtyNeeds++;
+      },
       canVisit: () => this.connected && !!this.partnerId && Date.now() > this.refuseUntil,
       habits: () => this.habits,
       learn: (kind, arg) => this.learn(kind, arg),
@@ -247,6 +259,7 @@ export class OverlayEngine {
       focus: () => this.focus,
       weather: () => this.weather,
       flag: () => this.myFlag,
+      wanderWish: () => this.wanderWish(),
       visitBias: () => {
         const f = this.favourite();
         return f === this.me ? 0.4 : f && f === this.partnerId ? 2.5 : 1;
@@ -353,6 +366,46 @@ export class OverlayEngine {
       this.lastAck = h.at;
       sendLive({ t: 'cat-arrived', by: this.me, at: h.at });
     }
+  }
+
+  /**
+   * How much the cat wants to wander over to the partner: only while they are
+   * at their computer, and more the longer it has been left alone here.
+   */
+  private wanderWish(): number {
+    if (!this.connected || !this.partnerId || this.focus || this.mailTrip || this.carrying) return 0;
+    const p = this.partnerIdle;
+    const theirIdle = Date.now() - p.at < 60_000 ? p.idle + (Date.now() - p.at) / 1000 : Infinity;
+    if (theirIdle > 180) return 0; // nobody there either: it stays and naps
+    const myIdle = this.idleSecs;
+    const neglect = this.sim.attentionAgo;
+    const fav = this.favourite();
+    const pull = fav === this.partnerId ? 1.4 : fav === this.me ? 0.7 : 1;
+    if (myIdle > 300) return 24 * pull; // you are away, they are there
+    if (neglect > 15 * 60) return (5 + Math.min(14, (neglect - 900) / 120)) * pull; // you are here but ignoring it
+    return 0;
+  }
+
+  /** Tell the partner whether we are at the computer (for the cat's wandering). */
+  private sendAttn() {
+    const now = Date.now();
+    if (!this.connected || !this.partnerId || now - this.lastAttnSend < 15_000) return;
+    this.lastAttnSend = now;
+    const idle = this.idleSecs;
+    sendLive({ t: 'attn', by: this.me, idle: Math.round(idle) });
+  }
+
+  /** A window top edge right under the carried cat's feet (or a little below). */
+  private ledgeUnder(x: number, feet: number): LedgeView | null {
+    const S = this.S;
+    let best: LedgeView | null = null;
+    for (const l of this.ledgeViews()) {
+      if (x < l.x0 + 12 * S || x > l.x1 - 12 * S) continue;
+      const d = feet - l.h;
+      if (d < -24 * S || d > 70 * S) continue;
+      if (!best || Math.abs(d) < Math.abs(feet - best.h)) best = l;
+    }
+    return best;
   }
 
   /** Can the cat (or a toy) be sent across to the partner right now? */
@@ -471,6 +524,7 @@ export class OverlayEngine {
         });
         if (fresh) {
           play('pop');
+          if (r.data.by === this.me) this.sim?.noteAttention(); // food and toys count as attention
           // a beat later, so the toy has landed before the cat turns to it
           setTimeout(() => this.offerToy(r.id, 0), 450);
         }
@@ -706,6 +760,9 @@ export class OverlayEngine {
         }
         if (m.t === 'cat-peek') this.lastPeekY = m.y;
         this.peek = { side: m.side, y: m.y, t: performance.now(), kind: m.t === 'toy-peek' ? m.kind : undefined, at0: this.peek && this.peek.side === m.side ? this.peek.at0 : performance.now() };
+        break;
+      case 'attn':
+        this.partnerIdle = { idle: m.idle, at: Date.now() };
         break;
       case 'cat-arrived':
         if (this.catHome && this.catHome.at === m.at) this.awaitArrive = 0;
@@ -1068,6 +1125,7 @@ export class OverlayEngine {
         const cy = this.groundY - (y - d.oy);
         const v = this.velocity();
         this.sim.drag(cx, cy, v.vx);
+        this.anchorHint = this.ledgeUnder(cx, cy);
         // pressed up against a side edge: it pokes out on the partner's screen
         const raw = this.edgeAt(x);
         const e = raw && this.canSendOver() ? raw : 0;
@@ -1223,7 +1281,17 @@ export class OverlayEngine {
       if (e) this.sendPeek('cat', false, e, y);
       if (e && this.canSendOver()) {
         // let go at the shared edge: over it goes
+        this.anchorHint = null;
         this.sim.flingOut(e, v.vy);
+        return;
+      }
+      // set down on a window edge (not thrown): it sits up there
+      const hint = this.anchorHint;
+      this.anchorHint = null;
+      if (hint && Math.hypot(v.vx, v.vy) < 900) {
+        this.sim.anchorOn(hint);
+        this.fx.emit('sparkle', this.view.x, this.groundY - hint.h - 6 * this.S, 8, { spread: 1.6 });
+        play('pop');
         return;
       }
       this.sim.release(v.vx, v.vy);
@@ -1328,7 +1396,8 @@ export class OverlayEngine {
       this.catVisible = true;
       if (this.catHome?.how !== 'fling') this.trips.push(Date.now()); // being thrown over is not being called
       if (this.connected && Date.now() - this.startedAt > 1500) {
-        this.cb.catTravel?.(this.catHome?.how === 'fling' && this.catHome.home === this.me ? 'flungIn' : 'arrived');
+        const how = this.catHome?.home === this.me ? this.catHome.how : undefined;
+        this.cb.catTravel?.(how === 'fling' ? 'flungIn' : how === 'wander' ? 'wanderIn' : 'arrived');
         setTimeout(() => play('chirp'), 700);
       }
     } else if (!want && this.catVisible && !this.sim.gone && this.sim.mode !== 'leave' && this.sim.mode !== 'held') {
@@ -1367,7 +1436,7 @@ export class OverlayEngine {
           this.awaitArrive = rec.at;
           this.persistPet(true);
           ld.put('couple', 'cat', rec);
-          this.cb.catTravel?.(rec.how === 'fling' ? 'flung' : 'left');
+          this.cb.catTravel?.(rec.how === 'fling' ? 'flung' : rec.how === 'wander' ? 'wandered' : 'left');
         } else if (want) {
           // nowhere to go (partner went offline on the way): come straight back
           this.sim.enter(this.view.x > this.W / 2 ? 'right' : 'left');
@@ -1378,6 +1447,7 @@ export class OverlayEngine {
     }
 
     if (this.catVisible && this.sim.isExiting && Math.random() < 0.5) this.fx.emit('sparkle', this.view.x, this.groundY - this.view.y - 20 * this.S, 1, { spread: 1 });
+    this.sendAttn();
     this.tickMail();
     this.updateToys(dt);
     this.emitPoseFx(s, dt);
@@ -1503,6 +1573,7 @@ export class OverlayEngine {
     }
 
     this.drawPeek(t);
+    if (this.anchorHint && this.drag?.kind === 'cat') this.drawAnchorHint(this.anchorHint, t);
 
     // cat
     const pose = s.pose;
@@ -1579,6 +1650,7 @@ export class OverlayEngine {
       if (!onWall) this.drawProps(s, a, cx, gy, t);
       if (this.edgeHold && this.drag) this.drawTag(`Let go: off to ${this.partnerName || 'them'}`, cx, gy - a.h * S - 14 * S, this.edgeHold);
       else if (this.edgeNote && this.drag) this.drawTag(this.edgeNote, cx, gy - a.h * S - 14 * S, this.edgeNoteDir);
+      else if (this.anchorHint && this.drag?.kind === 'cat') this.drawTag('Let go: sit here', cx, gy - a.h * S - 14 * S, 0);
       // wet tint
       if (s.fx === 'drip') {
         ctx.fillStyle = 'rgba(111, 184, 232, 0.18)';
@@ -1910,6 +1982,24 @@ export class OverlayEngine {
     ctx.imageSmoothingEnabled = false;
     ctx.restore();
     if (Math.random() < 0.04) this.fx.emit('heart', p.side === 'left' ? w * 0.4 : this.W - w * 0.4, gy - 40 * S, 1, { spread: 0.6 });
+  }
+
+  /** The window edge the carried cat would sit on: a soft, pulsing line. */
+  private drawAnchorHint(l: LedgeView, t: number) {
+    const ctx = this.ctx;
+    const S = this.S;
+    const y = Math.round(this.groundY - l.h);
+    const a = 0.55 + 0.25 * Math.sin(t * 6);
+    ctx.fillStyle = `rgba(242, 124, 154, ${a * 0.35})`;
+    ctx.fillRect(Math.round(l.x0), y - Math.round(5 * S), Math.round(l.x1 - l.x0), Math.round(5 * S));
+    ctx.fillStyle = `rgba(242, 124, 154, ${a})`;
+    const dash = Math.round(8 * S);
+    const off = Math.floor(t * 30) % (dash * 2);
+    for (let x = l.x0 - off; x < l.x1; x += dash * 2) {
+      const x0 = Math.max(l.x0, x);
+      const x1 = Math.min(l.x1, x + dash);
+      if (x1 > x0) ctx.fillRect(Math.round(x0), y - Math.round(2 * S), Math.round(x1 - x0), Math.round(2 * S));
+    }
   }
 
   /** A little floating label, kept on screen. */

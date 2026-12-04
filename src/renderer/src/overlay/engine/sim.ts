@@ -120,6 +120,8 @@ export interface SimEnv {
   flag?: () => string | null;
   /** How keen it is to wander off to the other screen (its favourite person matters). */
   visitBias?: () => number;
+  /** How much it wants to wander over to the partner right now (0 = not at all). */
+  wanderWish?: () => number;
 }
 
 export interface Drives {
@@ -195,8 +197,10 @@ export class PetSim {
   private exiting: 0 | 1 | -1 = 0;
   /** Flying in from a side edge (which side), walls off till it is inside. */
   private flyIn: 0 | 1 | -1 = 0;
+  /** Put on a window by you: it stays up there until picked up (window id). */
+  anchored: string | null = null;
   /** How it left the screen last time. */
-  exitHow: 'walk' | 'fling' = 'walk';
+  exitHow: 'walk' | 'fling' | 'wander' = 'walk';
   private entering = false;
   /** Inner drives that rise over time and fall when satisfied. */
   drives: Drives = { play: 45, affection: 40, curiosity: 50 };
@@ -364,6 +368,7 @@ export class PetSim {
 
   grab() {
     this.plan = null;
+    this.anchored = null;
     this.exiting = 0;
     this.flyIn = 0;
     if (this.mode !== 'held') this.y = this.abs;
@@ -440,6 +445,7 @@ export class PetSim {
     // already hopping down on the way out: let the hop finish
     if (this.plan?.mode === 'leave' && this.mode === 'jump') return;
     const W = this.env.width();
+    this.anchored = null;
     this.exitHow = 'walk';
     this.leaveDir = dir ?? (this.x > W / 2 ? 1 : -1);
     this.toyId = null;
@@ -453,6 +459,23 @@ export class PetSim {
     this.plan = { mode: 'leave', dur: run ? 1 : 0 };
     this.facing = this.leaveDir;
     this.set('leave');
+  }
+
+  /** Off to the partner on its own: a slow, unhurried walk to the edge. */
+  wander() {
+    this.say('?', 1.2);
+    this.leave(undefined, false);
+    this.exitHow = 'wander';
+  }
+
+  /** Seconds since someone here last paid it attention (pets, play, food...). */
+  get attentionAgo() {
+    return (Date.now() - this.lastAttention) / 1000;
+  }
+
+  /** Something you did for it counts as attention. */
+  noteAttention() {
+    this.lastAttention = Date.now();
   }
 
   /** Show off a little: a dance, a burst of zoomies, or a big stretch. */
@@ -535,6 +558,28 @@ export class PetSim {
     this.plan = null;
     this.env.sound('whoosh');
     this.set('fall');
+  }
+
+  /**
+   * Set down on top of a window: it settles there and stays (riding along if
+   * the window moves) until it is picked up, gets hungry, or the window goes.
+   */
+  anchorOn(l: LedgeView) {
+    const S = this.env.scale();
+    this.x = clamp(this.x, l.x0 + this.catW * 0.4, l.x1 - this.catW * 0.4);
+    this.vx = this.vy = 0;
+    this.spin = 0;
+    this.rot = 0;
+    this.exiting = 0;
+    this.plan = null;
+    this.landOn(l.id, l.h);
+    this.anchored = l.id;
+    this.sx = 1.12;
+    this.sy = 0.86;
+    this.set('land', 0.32);
+    this.say('love', 1.6);
+    this.env.sound('land');
+    void S;
   }
 
   /** Thrown hard towards a side edge: it keeps going until it is over there. */
@@ -842,7 +887,24 @@ export class PetSim {
     const ledges = this.reachableLedges();
     const perchedFor = onLedge ? (performance.now() - this.perchSince) / 1000 : 0;
 
-    if (onLedge) {
+    // put up there by you: it stays, unless it really needs food or water
+    if (this.anchored && (this.anchored !== this.perch || n.fullness < 20 || n.thirst < 20)) this.anchored = null;
+    if (onLedge && this.anchored) {
+      const sleepyUp = n.energy < 60 ? 14 : 4;
+      options.push(
+        [10, () => this.walkTo(this.x + rnd(-1, 1) * 90 * S, null)],
+        [20, () => this.set('sit', rnd(5, 12))],
+        [16, () => this.set('loaf', rnd(15, 40))],
+        [sleepyUp, () => {
+          this.set('sleep', rnd(30, 70));
+          this.say('zzz', 3);
+          this.env.setSleeping(true);
+        }],
+        [8, () => this.set('groom', rnd(3, 5))],
+        [6, () => this.set('idle', rnd(2, 4))],
+        [3, () => this.set('stretch', 1.4)]
+      );
+    } else if (onLedge) {
       options.push(
         [14, () => this.walkTo(this.x + rnd(-1, 1) * 160 * S, null)],
         [16, () => this.set('sit', rnd(4, 10))],
@@ -912,7 +974,9 @@ export class PetSim {
       // the midnight crazies
       if (midnight && n.energy > 40 && !calmFlag) options.push([10, () => this.startZoomies()]);
       // Every so often, go and see the other person.
-      if (this.env.canVisit?.() && Date.now() - this.arrivedAt > 6 * 60_000 && idle < 120) options.push([1.4 * (this.env.visitBias?.() ?? 1), () => this.leave(undefined, false)]);
+      // Left alone here while the other person is around: it wanders over to them.
+      const wish = this.env.canVisit?.() && Date.now() - this.arrivedAt > 4 * 60_000 ? this.env.wanderWish?.() ?? 0 : 0;
+      if (wish > 0) options.push([wish, () => this.wander()]);
       // Keep you company: wander over to where the mouse is resting.
       if (cur && cur.still > 3 && cur.h < 220 * S && Math.abs(cur.x - this.x) > 160 * S) {
         options.push([8 * (0.5 + D.affection / 60) * (this.clingy ? 1.5 : 1), () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.8, { mode: 'sit', dur: rnd(5, 10) })]);
@@ -960,7 +1024,7 @@ export class PetSim {
       case 'campfire':
         return go('warm', rnd(6, 11), 0.62);
       case 'pillow':
-        return go(n.energy < 70 ? 'nap' : 'sit', rnd(10, 30), 0);
+        return go(n.energy < 92 ? 'nap' : 'sit', n.energy < 50 ? rnd(40, 70) : rnd(18, 35), 0);
       case 'box':
         return go('box', rnd(8, 18), 0.95);
       case 'flower':
@@ -1903,6 +1967,8 @@ export class PetSim {
         this.sy = (this.sunny && this.mode === 'sleep' ? 0.9 : 1) + 0.025 * Math.sin(this.t * 2.2);
         if (this.sunny && this.mode === 'sleep') this.sx = 1.08;
         this.fx = 'zzz';
+        // a nap on the pillow really recharges it; any sleep helps a little
+        if (Math.floor(this.t / 2) !== Math.floor((this.t - dt) / 2)) this.env.feed(this.mode === 'nap' ? { energy: 1.6, happiness: 0.4 } : { energy: 0.5 }, 0);
         const n = this.env.needs();
         const away = this.env.userIdle() > 300;
         if ((this.t > this.dur && !away) || (n.energy > 96 && this.t > 8 && !away)) {
