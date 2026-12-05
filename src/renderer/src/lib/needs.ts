@@ -50,15 +50,64 @@ export function growthOf(p: { grow?: number; growBase?: number; adoptedAt?: numb
 /** A few words about who the cat became, from how it was raised. */
 export function personalityOf(p: PetData): string[] {
   const h = p.habits;
-  const out: string[] = [];
+  const out: string[] = traitWords(traitsOf(p));
   if (!h) return out;
   const meals = Object.values(h.foods ?? {}).reduce<number>((a, b) => a + (b ?? 0), 0) + Object.values(p.fedBy ?? {}).reduce((a, b) => a + b, 0);
-  if ((h.pets ?? 0) >= 120) out.push('Cuddly');
+  if ((h.pets ?? 0) >= 120 && !out.includes('Cuddly')) out.push('Cuddly');
   if ((h.throws ?? 0) >= 12) out.push('Daredevil');
   if (meals >= 60) out.push('Foodie');
   if ((p.condition?.weight ?? 50) >= 75) out.push('Loves naps');
   if (out.length === 0 && (h.pets ?? 0) < 20) out.push('Shy');
-  return out.slice(0, 3);
+  return [...new Set(out)].slice(0, 3);
+}
+
+/** Who the cat is, deep down: each 0-1. Born from its name, then shaped by how it is treated. */
+export interface Traits {
+  playful: number;
+  lazy: number;
+  curious: number;
+  cuddly: number;
+  sassy: number;
+}
+
+export function traitsOf(p: Pick<PetData, 'name' | 'adoptedAt' | 'habits'> | null | undefined): Traits {
+  const seed = `${p?.name ?? 'cat'}:${p?.adoptedAt ?? 0}`;
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  const roll = () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return ((h ^= h >>> 16) >>> 0) / 4294967296;
+  };
+  const born = { playful: roll(), lazy: roll(), curious: roll(), cuddly: roll(), sassy: roll() };
+  const hb = p?.habits;
+  // what it learns from you: lots of pets make it cuddly, lots of throws and play make it bold and playful
+  const pets = Math.min(1, (hb?.pets ?? 0) / 150);
+  const throws = Math.min(1, (hb?.throws ?? 0) / 30);
+  const c = (v: number) => Math.round(Math.max(0.05, Math.min(1, v)) * 100) / 100;
+  return {
+    playful: c(0.25 + born.playful * 0.6 + throws * 0.2),
+    lazy: c(0.2 + born.lazy * 0.6),
+    curious: c(0.25 + born.curious * 0.6 + throws * 0.1),
+    cuddly: c(0.2 + born.cuddly * 0.55 + pets * 0.35),
+    sassy: c(0.1 + born.sassy * 0.6 - pets * 0.25),
+  };
+}
+
+/** The strongest sides of its character, as words. */
+export function traitWords(t: Traits): string[] {
+  const names: [keyof Traits, string][] = [
+    ['playful', 'Playful'],
+    ['lazy', 'Sleepyhead'],
+    ['curious', 'Curious'],
+    ['cuddly', 'Cuddly'],
+    ['sassy', 'Sassy'],
+  ];
+  return names
+    .filter(([k]) => t[k] >= 0.62)
+    .sort((a, b) => t[b[0]] - t[a[0]])
+    .slice(0, 2)
+    .map(([, w]) => w);
 }
 
 /** Growth from one full meal: about three weeks of regular meals to grow up. */

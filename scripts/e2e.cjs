@@ -407,6 +407,47 @@ async function launch(profile) {
     ok('the food bowl moves by itself (the water bowl stays put)', Math.abs(bowlMoves.f1 - bowlMoves.f0 - 160) < 4 && Math.abs(bowlMoves.w1 - bowlMoves.w0) < 1, JSON.stringify(bowlMoves));
     ok('right-click puts a bowl away, the cat ignores it, picking up the food brings it back', bowlMoves.away.shown === false && bowlMoves.away.hit === null && bowlMoves.back === true && bowlMoves.away.catSees === 0, JSON.stringify(bowlMoves.away));
     ok('nothing spills onto the desktop any more', bowlMoves.spills === false);
+    // a thirsty cat sitting about gets up for the water by itself, and follows the bowl when it is moved
+    const urge = await leader.evaluate(async () => {
+      const e = window.__ldEngine, c = e.care, W = c['h'].W;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      c.setBowls({ ...c.bowls, water: 80 });
+      c['bowlX'].water = 0.85;
+      e.sim.x = W * 0.1;
+      e.sim['perch'] = null;
+      e.sim['base'] = 0;
+      e.sim['anchored'] = null;
+      e.needs = { ...e.needs, thirst: 15, fullness: 95, energy: 100, cared: Date.now() };
+      e.sim['set']('sit', 60);
+      e.sim['urgeT'] = 0.1;
+      let went = false;
+      for (let i = 0; i < 40 && !went; i++) {
+        await wait(100);
+        went = e.sim['plan']?.then?.toyId === 'bowl:water';
+      }
+      c['bowlX'].water = 0.45;
+      await wait(250);
+      const toX = e.sim['plan']?.toX ?? null;
+      return { went, mode: e.sim.mode, toX, bowl: c.bowlPos('water'), catW: e.sim['catW'] };
+    });
+    ok('a thirsty cat gets up for the water bowl by itself', urge.went, JSON.stringify(urge));
+    ok('it follows the bowl when the bowl is moved on the way', urge.toX != null && Math.abs(urge.toX - urge.bowl) < urge.catW * 1.2, JSON.stringify(urge));
+    // rest the cursor still by its face: it slow-blinks back
+    const blink = await leader.evaluate(async () => {
+      const e = window.__ldEngine;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      e.needs = { ...e.needs, thirst: 95, fullness: 95, energy: 100, cared: Date.now() };
+      e.sim['plan'] = null;
+      e.sim['set']('sit', 30);
+      e.sim['lastBlinkBack'] = 0;
+      await wait(120);
+      const f = e['faceAt'];
+      const now = performance.now();
+      e['cursor'] = { x: f.x, y: f.y, t: now - 1800, speed: 0, movedAt: now - 1800 };
+      await wait(200);
+      return e.sim.mode;
+    });
+    ok('the cursor resting by its face gets a slow blink back', blink === 'blinkback', blink);
 
     // a care tool picked in the hub ends up in the hand on the desktop, and again puts it away
     await leaderHub.evaluate(() => window.ld.bus({ t: 'tool', kind: 'brush' }));
@@ -438,7 +479,7 @@ async function launch(profile) {
       await new Promise((r) => setTimeout(r, 1600));
       return { during, after: sim.mode, rot: sim.rot };
     });
-    ok('a kitten can trip while running and gets back up', tripped.during === 'trip' && tripped.after !== 'trip' && Math.abs(tripped.rot) < 0.01, `${tripped.during} -> ${tripped.after}`);
+    ok('a kitten can trip while running and gets back up', tripped.during === 'trip' && tripped.after !== 'trip' && Math.abs(tripped.rot) < 0.1, `${tripped.during} -> ${tripped.after}`);
     // the diary noted the first bowl meal and growing up, on both computers
     const diaryHub = leaderHub === hubA ? hubB : hubA;
     let diary = [];

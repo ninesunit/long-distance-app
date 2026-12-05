@@ -13,7 +13,7 @@ import { decodeInvite, encodeInvite, keyKind, mintJoinKey, newCoupleSecret } fro
 import type { SettingsStore } from '../settings';
 import type { Identity, NetStatus, PetData, Person } from '../../shared/types';
 
-export const APP_VERSION = '1.9.2';
+export const APP_VERSION = '1.9.3';
 
 export class Core extends EventEmitter {
   readonly store: DocStore;

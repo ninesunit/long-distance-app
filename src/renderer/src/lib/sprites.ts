@@ -95,10 +95,21 @@ export function growScale(growth = 1) {
   return 0.62 + 0.38 * Math.max(0, Math.min(1, growth));
 }
 
+/**
+ * Body proportions by age (on top of the size): kittens are short and round,
+ * teens long and lanky, then it fills out into an adult.
+ */
+export function growStretch(growth = 1): number {
+  const g = Math.max(0, Math.min(1, growth));
+  const kit = Math.max(0, Math.min(1, (0.6 - g) / 0.6));
+  const teen = Math.max(0, 1 - Math.abs(g - 0.6) / 0.25);
+  return 1 - 0.1 * kit + 0.05 * teen;
+}
+
 /** How big the cat's frame is (native pixels times its scale), for layout. */
 export function catFrame(growth = 1, chonk = 0, breed?: string | null): { w: number; h: number } {
   const k = growScale(growth);
-  return { w: 66 * k * (1 + 0.16 * chonk + (breedById(breed).round ? 0.06 : 0)), h: 57 * k };
+  return { w: 66 * k * growStretch(growth) * (1 + 0.16 * chonk + (breedById(breed).round ? 0.06 : 0)), h: 57 * k };
 }
 
 export function drawCat(ctx: CanvasRenderingContext2D, pose: string, accessory: string | null, breed?: string | null, look: CatLook = {}): Anchor {
@@ -107,7 +118,7 @@ export function drawCat(ctx: CanvasRenderingContext2D, pose: string, accessory: 
   if (pix) {
     // the hand-drawn cat, at native size: the caller scales it (kittens, chonk)
     ctx.drawImage(pix.canvas, 0, 0);
-    a = { ...pix.anchor, scale: growScale(look.growth ?? 1), scaleX: 1 + 0.16 * (look.chonk ?? 0) + (breedById(breed).round ? 0.06 : 0) };
+    a = { ...pix.anchor, scale: growScale(look.growth ?? 1), scaleX: growStretch(look.growth ?? 1) * (1 + 0.16 * (look.chonk ?? 0) + (breedById(breed).round ? 0.06 : 0)) };
   } else {
     // still loading: the cat drawn in code
     const r = renderCat({ ...look, pose, coat: coatOf(breed) });

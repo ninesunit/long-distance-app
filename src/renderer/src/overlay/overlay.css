@@ -475,6 +475,26 @@
   font-family: var(--font);
   color: #2a1438;
 }
+.ov-catmenu-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.ov-catmenu-x {
+  width: 24px;
+  height: 24px;
+  margin: -2px -2px 0 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #2a1438;
+  cursor: pointer;
+}
+.ov-catmenu-x:hover {
+  background: rgba(42, 20, 56, 0.1);
+}
 .ov-catmenu-title {
   display: block;
   font-family: var(--font-display);

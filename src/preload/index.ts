@@ -52,6 +52,7 @@ const api = {
   onDesk: (fn: Fn) => on('desk', fn),
   logError: (where: string, msg: string) => ipcRenderer.send('log:error', where, msg),
   toggleDock: () => ipcRenderer.send('win:toggle-dock'),
+  findDock: () => ipcRenderer.send('win:find-dock'),
   hub: (action: 'hide' | 'minimize' | 'maximize') => ipcRenderer.send('win:hub', action),
   onHubOpen: (fn: Fn) => on('hub:open', fn),
   onHubShown: (fn: Fn) => on('hub:shown', fn),

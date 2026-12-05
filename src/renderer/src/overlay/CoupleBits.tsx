@@ -330,10 +330,15 @@ export function CatMenu(props: { x: number; y: number; catName: string; partnerN
     { id: 'nap', label: 'Nap', src: toyPath('pillow') },
   ];
   if (props.partnerName) items.push({ id: 'send', label: `To ${props.partnerName.split(' ')[0].slice(0, 9)}`, src: iconPath('hug') });
-  const leave = useRef<number | null>(null);
   useEffect(() => {
-    const t = setTimeout(props.onClose, 9000);
-    return () => clearTimeout(t);
+    // a safety net: it closes by itself if left alone for a while
+    const t = setTimeout(props.onClose, 20000);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && props.onClose();
+    window.addEventListener('keydown', key);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('keydown', key);
+    };
   }, []);
   const w = 4 * 64 + 16;
   const left = Math.max(8, Math.min(innerWidth - w - 8, props.x - w / 2));
@@ -347,14 +352,17 @@ export function CatMenu(props: { x: number; y: number; catName: string; partnerN
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 6, scale: 0.9 }}
       transition={{ type: 'spring', stiffness: 460, damping: 26 }}
-      onMouseLeave={() => (leave.current = window.setTimeout(props.onClose, 1400))}
-      onMouseEnter={() => leave.current && clearTimeout(leave.current)}
       onContextMenu={(e) => {
         e.preventDefault();
         props.onClose();
       }}
     >
-      <b className="ov-catmenu-title">{props.catName}</b>
+      <div className="ov-catmenu-head">
+        <b className="ov-catmenu-title">{props.catName}</b>
+        <button className="ov-catmenu-x" onClick={props.onClose} title="Close (or click anywhere else)" aria-label="Close">
+          <svg viewBox="0 0 8 7" width="11" height="10" shapeRendering="crispEdges" fill="currentColor"><rect x="0" y="0" width="2" height="1" /><rect x="6" y="0" width="2" height="1" /><rect x="1" y="1" width="2" height="1" /><rect x="5" y="1" width="2" height="1" /><rect x="2" y="2" width="2" height="1" /><rect x="4" y="2" width="2" height="1" /><rect x="3" y="3" width="2" height="1" /><rect x="3" y="3" width="2" height="1" /><rect x="4" y="4" width="2" height="1" /><rect x="2" y="4" width="2" height="1" /><rect x="5" y="5" width="2" height="1" /><rect x="1" y="5" width="2" height="1" /><rect x="6" y="6" width="2" height="1" /><rect x="0" y="6" width="2" height="1" /></svg>
+        </button>
+      </div>
       <div className="ov-catmenu-grid">
         {items.map((it, i) => (
           <motion.button

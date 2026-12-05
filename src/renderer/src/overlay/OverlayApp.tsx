@@ -68,6 +68,9 @@ export default function OverlayApp() {
   const deskX = useRef(new Map<string, number>());
   const deliveredSeen = useRef(new Set<string>());
   const [catMenu, setCatMenu] = useState<{ x: number; y: number; key: number } | null>(null);
+  // while the care menu is open the whole screen listens, so a click anywhere else closes it
+  const menuOpen = useRef(false);
+  menuOpen.current = !!catMenu;
   const [deskGone, setDeskGone] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('ld-desk-gone') || '[]');
@@ -741,7 +744,7 @@ export default function OverlayApp() {
         document.body.style.cursor = 'none';
         return;
       }
-      const hit = e.pointerMove(ev.clientX, ev.clientY) || overDom(ev.clientX, ev.clientY);
+      const hit = e.pointerMove(ev.clientX, ev.clientY) || overDom(ev.clientX, ev.clientY) || menuOpen.current;
       setInteractive(hit);
       // holding a tool: the tool is the cursor
       document.body.style.cursor = e.care.tool ? 'none' : hit && !overDom(ev.clientX, ev.clientY) ? 'grab' : '';
@@ -754,6 +757,11 @@ export default function OverlayApp() {
         return;
       }
       if (overDom(ev.clientX, ev.clientY)) return;
+      if (menuOpen.current) {
+        // clicked away from the menu: just close it
+        setCatMenu(null);
+        return;
+      }
       engine.current?.pointerDown(ev.clientX, ev.clientY, ev.button);
       document.body.style.cursor = 'grabbing';
     };

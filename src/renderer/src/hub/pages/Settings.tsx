@@ -220,9 +220,14 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
         )}
         <div className="set-row">
           <span>Show the dock</span>
-          <button className="btn sm" onClick={() => ld.toggleDock()}>
-            Show or hide
-          </button>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className="btn sm" onClick={() => ld.findDock()} title="Brings the dock back onto this screen, for when it went missing after unplugging a monitor">
+              Find it
+            </button>
+            <button className="btn sm" onClick={() => ld.toggleDock()}>
+              Show or hide
+            </button>
+          </div>
         </div>
         <div className="set-row">
           <span>Start with Windows</span>

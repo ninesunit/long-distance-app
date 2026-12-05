@@ -409,10 +409,10 @@ export function installUiSounds() {
 }
 
 /**
- * The jumpscare: a huge, distorted meow with a boom and a static burst. It goes
- * straight to the speakers at full app volume (the system volume still applies).
+ * The surprise: a big, goofy meow. A boing, a long meow that slides up like a
+ * question, and a squeaky little mew at the end. Loud, but never harsh.
  */
-export async function scream() {
+export async function trollMeow() {
   const c = audio();
   if (c.state === 'suspended') await c.resume().catch(() => {});
   const url = './sounds/meow.mp3';
@@ -423,58 +423,47 @@ export async function scream() {
     buffers.set(url, b);
   }
   const out = c.createDynamicsCompressor();
-  out.threshold.value = -10;
-  out.knee.value = 4;
-  out.ratio.value = 8;
-  out.attack.value = 0.002;
-  out.release.value = 0.2;
+  out.threshold.value = -14;
+  out.knee.value = 10;
+  out.ratio.value = 4;
+  out.attack.value = 0.004;
+  out.release.value = 0.25;
   const loud = c.createGain();
-  loud.gain.value = 1.6;
+  loud.gain.value = 1.5;
   out.connect(loud).connect(c.destination);
-  const shaper = c.createWaveShaper();
-  const curve = new Float32Array(1024);
-  for (let i = 0; i < curve.length; i++) {
-    const x = (i / (curve.length - 1)) * 2 - 1;
-    curve[i] = Math.tanh(x * 4);
-  }
-  shaper.curve = curve;
-  shaper.connect(out);
   const t = c.currentTime;
-  // three meows stacked: low and growly, normal, and a shrill one on top
-  for (const [rate, gain, delay] of [
-    [0.72, 1.0, 0],
-    [0.95, 0.9, 0.01],
-    [1.35, 0.5, 0.02],
-  ] as const) {
-    const src = c.createBufferSource();
-    src.buffer = b;
-    src.playbackRate.setValueAtTime(rate * 1.15, t + delay);
-    src.playbackRate.linearRampToValueAtTime(rate * 0.85, t + delay + b.duration / rate);
-    const g = c.createGain();
-    g.gain.value = gain;
-    src.connect(g).connect(shaper);
-    src.start(t + delay);
-  }
-  // a boom under it
+  // boing
   const o = c.createOscillator();
-  o.type = 'sine';
-  o.frequency.setValueAtTime(120, t);
-  o.frequency.exponentialRampToValueAtTime(38, t + 0.5);
+  o.type = 'triangle';
+  o.frequency.setValueAtTime(160, t);
+  o.frequency.exponentialRampToValueAtTime(620, t + 0.22);
+  const lfo = c.createOscillator();
+  lfo.frequency.value = 26;
+  const depth = c.createGain();
+  depth.gain.value = 60;
+  lfo.connect(depth).connect(o.frequency);
   const og = c.createGain();
-  og.gain.setValueAtTime(0.9, t);
-  og.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+  og.gain.setValueAtTime(0.0001, t);
+  og.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
+  og.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
   o.connect(og).connect(out);
   o.start(t);
-  o.stop(t + 0.8);
-  // a burst of static
-  const n = Math.floor(c.sampleRate * 0.5);
-  const nb = c.createBuffer(1, n, c.sampleRate);
-  const d = nb.getChannelData(0);
-  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
-  const ns = c.createBufferSource();
-  ns.buffer = nb;
-  const ng = c.createGain();
-  ng.gain.value = 0.35;
-  ns.connect(ng).connect(out);
-  ns.start(t);
+  lfo.start(t);
+  o.stop(t + 0.4);
+  lfo.stop(t + 0.4);
+  // the big meow, sliding up: "mrrrREOOW?"
+  const meow = (at: number, from: number, to: number, gain: number, len = b!.duration) => {
+    const src = c.createBufferSource();
+    src.buffer = b!;
+    src.playbackRate.setValueAtTime(from, at);
+    src.playbackRate.linearRampToValueAtTime(to, at + len / ((from + to) / 2));
+    const g = c.createGain();
+    g.gain.value = gain;
+    src.connect(g).connect(out);
+    src.start(at);
+  };
+  meow(t + 0.22, 0.8, 1.45, 1.0);
+  meow(t + 0.23, 1.6, 2.6, 0.25); // a squeaky double on top makes it silly
+  // and a tiny "mew!" to finish
+  meow(t + 1.45, 2.1, 2.3, 0.7);
 }

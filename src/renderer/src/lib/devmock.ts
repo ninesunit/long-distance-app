@@ -109,6 +109,7 @@ if (!(window as any).ld) {
     updateState: async () => ({ state: 'dev' }),
     onUpdateState: on('update:state'),
     toggleDock: () => {},
+    findDock: () => {},
     hub: () => {},
     onHubOpen: on('hub:open'),
     onHubShown: on('hub:shown'),

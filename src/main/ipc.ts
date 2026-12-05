@@ -13,6 +13,7 @@ import {
   getDock,
   getHub,
   toggleDock,
+  rescueDock,
   dockDragStart,
   dockDragEnd,
   dockSavePos,
@@ -125,6 +126,7 @@ export function registerIpc(core: Core) {
   });
   ipcMain.handle('win:dock-state', () => ({ mini: isDockMini(), vertical: isDockVertical() }));
   ipcMain.on('win:toggle-dock', () => toggleDock());
+  ipcMain.on('win:find-dock', () => rescueDock(true));
   ipcMain.on('laser:set', (_e, on: boolean) => setLaser(!!on));
   ipcMain.on('win:hub', (_e, action: 'hide' | 'minimize' | 'maximize') => {
     const h = getHub();

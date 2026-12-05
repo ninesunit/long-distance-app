@@ -12,9 +12,10 @@ import { ENVELOPE, FILE, PARCEL, randomTrinket, trinketUrl, type Trinket } from 
 import { favouriteOf } from '../../lib/couple';
 import { drawCat, catFrame, img, toyPath, iconPath, toyDef, accById, type Anchor, type CatLook } from '../../lib/sprites';
 import { canvasSize } from '../../lib/catdraw';
-import { currentNeeds, bump, level, petXp, growthOf, GROW_PER_MEAL, DEFAULT_PET } from '../../lib/needs';
+import { currentNeeds, bump, level, petXp, growthOf, traitsOf, GROW_PER_MEAL, DEFAULT_PET } from '../../lib/needs';
+import { Routine } from './routine';
 import { ld, sendLive } from '../../lib/api';
-import { play, scream } from '../../lib/sfx';
+import { play, trollMeow } from '../../lib/sfx';
 import { PetSim, type ToyView, type LedgeView, type CursorView } from './sim';
 import { Particles } from './fx';
 
@@ -131,6 +132,8 @@ export class OverlayEngine {
   private refuseUntil = 0;
   private startedAt = Date.now();
   private snap: PetSnap | null = null; // last frame's pose
+  /** What it learns about your day (this computer only). */
+  private routine = new Routine(() => this.idleSecs);
   private view = { x: 300, y: 0 }; // rendered position
   pet: PetData = DEFAULT_PET;
   readonly care: Care = OverlayEngine.makeCare(this);
@@ -248,10 +251,13 @@ export class OverlayEngine {
       needs: () => currentNeeds(this.needs, Date.now(), this.sleeping),
       // a bowl that is put away is not there for the cat
       bowls: () => ({
-        food: { x: this.care.bowlPos('food'), level: this.care.bowlShown('food') ? this.care.bowls.food : 0 },
-        water: { x: this.care.bowlPos('water'), level: this.care.bowlShown('water') ? this.care.bowls.water : 0 },
+        food: { x: this.care.bowlPos('food'), level: this.care.bowlShown('food') ? this.care.bowls.food : 0, out: this.care.bowlShown('food') },
+        water: { x: this.care.bowlPos('water'), level: this.care.bowlShown('water') ? this.care.bowls.water : 0, out: this.care.bowlShown('water') },
       }),
       eatBowl: (which, want) => this.care.eat(which, want),
+      traits: () => traitsOf(this.pet),
+      routine: () => this.routine.view(),
+      busy: () => this.routine.busy(),
       grow: (meals) => this.grow(meals),
       musicOn: () => this.musicOn,
       sound: (id) => this.sound(id),
@@ -290,6 +296,7 @@ export class OverlayEngine {
 
   destroy() {
     cancelAnimationFrame(this.raf);
+    this.routine.dispose();
   }
 
   // ---------------------------------------------------------------------------
@@ -312,17 +319,39 @@ export class OverlayEngine {
   }
 
   setDesk(d: DeskInfo) {
+    const now = performance.now();
+    // how fast each window edge is moving, to glide between the scans
+    const prev = new Map(this.desk.ledges.map((l) => [l.id, l]));
+    const dtS = Math.max(0.016, (now - this.deskAt) / 1000);
+    const vel = new Map<string, { vx: number; vy: number }>();
+    for (const l of d.ledges) {
+      const p = prev.get(l.id);
+      if (!p || dtS > 0.4) continue;
+      const vx = (l.x0 - p.x0) / dtS, vy = (l.y - p.y) / dtS;
+      // a resize, not a move: do not slide
+      if (Math.abs(l.x1 - l.x0 - (p.x1 - p.x0)) > 3) continue;
+      if (Math.abs(vx) > 1 || Math.abs(vy) > 1) vel.set(l.id, { vx: Math.max(-6000, Math.min(6000, vx)), vy: Math.max(-6000, Math.min(6000, vy)) });
+    }
+    this.deskVel = vel;
+    this.deskAt = now;
     this.desk = { ...d, t: Date.now() };
   }
+  private deskVel = new Map<string, { vx: number; vy: number }>();
+  private deskAt = performance.now();
 
   /** Visible window top edges as heights above the taskbar. */
   ledgeViews(): LedgeView[] {
     const out: LedgeView[] = [];
     const min = 70 * this.S;
+    // between scans, a moving window keeps gliding for a moment (no stepping)
+    const ahead = Math.min(0.05, (performance.now() - this.deskAt) / 1000);
     for (const l of this.desk.ledges) {
-      const h = this.groundY - l.y;
-      if (h < min || l.y < 30) continue;
-      out.push({ id: l.id, x0: l.x0, x1: l.x1, h, front: l.front });
+      const v = this.deskVel.get(l.id);
+      const dx = v ? v.vx * ahead : 0;
+      const y = v ? l.y + v.vy * ahead : l.y;
+      const h = this.groundY - y;
+      if (h < min || y < 30) continue;
+      out.push({ id: l.id, x0: l.x0 + dx, x1: l.x1 + dx, h, front: l.front });
     }
     return out;
   }
@@ -1217,6 +1246,20 @@ export class OverlayEngine {
     return this.pet.accessory;
   }
 
+  /** The cursor resting still near its face is a slow blink from you: it may blink back. */
+  private checkSlowBlink() {
+    const c = this.cursor;
+    if (!c || !this.hasCat || !this.catVisible || this.drag || this.care.tool || this.scareT >= 0) return;
+    const now = performance.now();
+    if (now - c.movedAt < 1600 || now - c.t > 6000) return;
+    const f = this.faceAt;
+    if (!f || Math.hypot(c.x - f.x, c.y - f.y) > 46 * this.S) return;
+    if (!this.sim.slowBlink()) return;
+    this.fx.emit('heart', f.x, f.y - 14 * this.S, 3, { spread: 0.8 });
+    this.remember('first:blink', 'Slow-blinked back at you (that is cat for I love you)', 'heart');
+    this.feed({ happiness: 5 }, 2);
+  }
+
   private get idleSecs() {
     return this.desk.idle + ((Date.now() - this.desk.t) / 1000) * (this.desk.idle > 1 ? 1 : 0);
   }
@@ -1588,6 +1631,7 @@ export class OverlayEngine {
     if (this.catVisible) {
       s = this.sim.update(dt);
       this.snap = s;
+      this.checkSlowBlink();
       if (s.mode !== this.prevMode) {
         if (s.mode === 'wet' && this.prevMode !== 'bath') this.cond.dirt -= 45;
         this.prevMode = s.mode ?? '';
@@ -2106,14 +2150,13 @@ export class OverlayEngine {
     ctx.restore();
   }
 
-  // ---- the jumpscare ------------------------------------------------------
+  // ---- the surprise -------------------------------------------------------
 
   private scareT = -1;
-  private scareImg: { face: HTMLCanvasElement; red: HTMLCanvasElement; cyan: HTMLCanvasElement; cx: number; cy: number; size: number; from: { x: number; y: number; k: number } } | null = null;
-  private static SCARE_SECS = 2.6;
+  private scareImg: { open: HTMLCanvasElement; blep: HTMLCanvasElement; cx: number; cy: number; size: number; from: { x: number; y: number; k: number } } | null = null;
+  private static SCARE_SECS = 2.9;
 
-  /** Send the scare to the partner's screen. */
-  /** The scare plays on whichever screen the cat is on right now. */
+  /** The surprise plays on whichever screen the cat is on right now. */
   sendScare(): 'here' | 'there' | false {
     if (this.hasCat) {
       this.scare();
@@ -2124,65 +2167,44 @@ export class OverlayEngine {
     return 'there';
   }
 
-  /** The cat's face fills the whole screen with a horrible meow. */
+  /** A silly surprise: the cat's face boings up to fill the screen and meows at you, loud and goofy. */
   scare() {
-    const c = document.createElement('canvas');
-    const cs = canvasSize(1, 0);
-    c.width = cs.w;
-    c.height = cs.h;
-    const x = c.getContext('2d')!;
-    const a = drawCat(x, 'sit', null, this.pet.breed, { growth: 1, eyes: 'wide', mouth: 0, puff: 1, earDroop: 0, faceTurn: 0, gazeX: 0, gazeY: 0, time: 0 });
-    // make it horrible: darker, redder fur, hollow eyes and a gaping mouth
-    x.globalCompositeOperation = 'source-atop';
-    x.fillStyle = 'rgba(60,0,16,0.55)';
-    x.fillRect(0, 0, c.width, c.height);
-    x.globalCompositeOperation = 'source-over';
-    const g = Math.max(4, a.eyeGap);
-    const dot = (px: number, py: number, w: number, h: number, col: string) => {
-      x.fillStyle = col;
-      x.fillRect(Math.round(px), Math.round(py), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+    const face = (eyes: 'wide' | 'happy', mouth: number, tongue: boolean) => {
+      const c = document.createElement('canvas');
+      const cs = canvasSize(1, 0);
+      c.width = cs.w;
+      c.height = cs.h;
+      const x = c.getContext('2d')!;
+      const a = drawCat(x, 'sit', this.worn(), this.pet.breed, { growth: 1, eyes, mouth, puff: 0, earDroop: 0, faceTurn: 0, gazeX: 0, gazeY: 0, time: 0 });
+      // rosy cheeks
+      const g = Math.max(4, a.eyeGap);
+      x.fillStyle = 'rgba(255,120,160,0.55)';
+      for (const e of a.eyes) x.fillRect(Math.round(e.x + (e.x < a.face[0] ? -2 : 1)), Math.round(e.y + 3), 2, 1);
+      if (tongue) {
+        // a cheeky blep under the nose
+        const tx = Math.round(a.face[0]), ty = Math.round(a.face[1] + g * 0.45 + 2);
+        x.fillStyle = '#2a1438';
+        x.fillRect(tx - 1, ty, 3, 3);
+        x.fillStyle = '#ff8fb1';
+        x.fillRect(tx, ty, 1, 2);
+        x.fillStyle = '#ffc2d4';
+        x.fillRect(tx - 1 + 1, ty, 1, 1);
+      }
+      return { c, a };
     };
-    for (const e of a.eyes) {
-      const ew = Math.max(4, Math.round(g * 0.62));
-      const eh = Math.max(4, Math.round(g * 0.66));
-      dot(e.x - ew / 2 - 1, e.y - eh / 2, ew + 2, eh, '#000');
-      dot(e.x - ew / 2, e.y - eh / 2 - 1, ew, eh + 2, '#000');
-      dot(e.x - 1, e.y - 1, 2, 2, '#ff1a2a');
-      dot(e.x - 1, e.y - 1, 1, 1, '#ffd0d0');
-    }
-    const mx = a.face[0];
-    const my = a.face[1] + g * 0.55;
-    const mw = Math.max(4, Math.round(g * 0.95));
-    const mh = Math.max(4, Math.round(g * 0.8));
-    dot(mx - mw / 2, my, mw, mh, '#000');
-    dot(mx - mw / 2 + 1, my - 1, mw - 2, mh + 2, '#000');
-    dot(mx - mw / 2 + 1, my + mh - 2, mw - 2, 2, '#9a0f22'); // tongue
-    for (const sx of [-1, 1]) {
-      const fx = mx + sx * (mw / 2 - 2) - (sx > 0 ? 1 : 0);
-      dot(fx, my, 1, Math.max(2, Math.round(mh * 0.45)), '#fff');
-      dot(fx - (sx > 0 ? 0 : -1) * 0, my, 2, 1, '#fff');
-    }
-    const tint = (col: string) => {
-      const t = document.createElement('canvas');
-      t.width = c.width;
-      t.height = c.height;
-      const tx = t.getContext('2d')!;
-      tx.drawImage(c, 0, 0);
-      tx.globalCompositeOperation = 'source-in';
-      tx.fillStyle = col;
-      tx.fillRect(0, 0, t.width, t.height);
-      return t;
-    };
+    const open = face('wide', 1, false);
+    const blep = face('happy', 0, true);
+    const a = open.a;
     const size = Math.max(10, a.earGap * 3.1);
-    // it lunges out of the cat itself (or the middle of the screen if it is not here)
+    // it boings out of the cat itself (or the middle of the screen if it is not here)
     const b = this.catBox;
     const seen = this.hasCat && this.catVisible && !this.sim.gone && b.w > 0;
-    const k0 = seen ? b.w / Math.max(1, a.box.x1 - a.box.x0) : 1;
-    const from = seen ? { x: b.x + b.w / 2, y: b.y + b.h * 0.3, k: k0 } : { x: this.W / 2, y: this.H / 2, k: 1 };
-    this.scareImg = { face: c, red: tint('#ff2040'), cyan: tint('#20e0ff'), cx: a.face[0], cy: a.face[1] + g * 0.35, size, from };
+    const k0 = seen ? b.w / Math.max(1, a.box.x1 - a.box.x0) : 0.5;
+    const from = seen ? { x: b.x + b.w / 2, y: b.y + b.h * 0.3, k: k0 } : { x: this.W / 2, y: this.H, k: 0.5 };
+    this.scareImg = { open: open.c, blep: blep.c, cx: a.face[0], cy: a.face[1] + a.eyeGap * 0.2, size, from };
     this.scareT = 0;
     this.cb.scare?.(true);
-    setTimeout(() => scream().catch(() => {}), 110); // lands with the snap
+    trollMeow().catch(() => {});
   }
 
   private drawScare(ctx: CanvasRenderingContext2D, dt: number) {
@@ -2198,53 +2220,71 @@ export class OverlayEngine {
     }
     const W = this.W;
     const H = this.H;
-    const fade = t > T - 0.35 ? (T - t) / 0.35 : 1;
-    const LUNGE = 0.18;
-    const lu = Math.min(1, t / LUNGE);
-    const e = lu * lu * lu; // slow start, then it snaps at you
+    const IN = 0.42, OUT = 0.32;
+    // springy pop in (overshoots and settles), then a quick shrink back into the cat
+    const springy = (u: number) => 1 - Math.exp(-6 * u) * Math.cos(u * 11);
+    const pin = t < IN ? springy(t / IN) : springy(1) + (1 - springy(1)) * Math.min(1, (t - IN) * 4);
+    const pout = t > T - OUT ? Math.pow((T - t) / OUT, 2) : 1;
+    const p = Math.min(pin, 1.25) * pout;
     ctx.save();
-    ctx.globalAlpha = fade * (0.35 + 0.65 * lu);
-    ctx.fillStyle = '#000';
+    // a soft pink wash, never dark
+    ctx.globalAlpha = Math.min(1, t / 0.2) * pout * 0.55;
+    const bg = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.7);
+    bg.addColorStop(0, '#fff3f8');
+    bg.addColorStop(1, '#ffc6dc');
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
-    ctx.globalAlpha = fade;
-    // out of the cat, a punch in, then a slow creep closer
-    const full = (Math.max(W, H) / im.size) * (t < LUNGE ? 1.15 : 1.15 - Math.min(0.15, (t - LUNGE) * 1.2) + Math.max(0, t - LUNGE - 0.12) * 0.06);
-    const k = im.from.k + (full - im.from.k) * e;
-    const ccx = im.from.x + (W / 2 - im.from.x) * e;
-    const ccy = im.from.y + (H / 2 - im.from.y) * e;
-    const shake = t < LUNGE ? 0 : (t < 1.6 ? 46 : 14) * (1 - Math.min(1, t / T) * 0.6);
-    const sx = (Math.random() * 2 - 1) * shake;
-    const sy = (Math.random() * 2 - 1) * shake;
-    const dx = ccx - im.cx * k + sx;
-    const dy = ccy - im.cy * k + sy;
-    const dw = im.face.width * k;
-    const dh = im.face.height * k;
+    ctx.globalAlpha = 1;
+    // squash and stretch on each meow, a cheeky wobble the whole time
+    const meowing = t > 0.25 && t < 1.25;
+    const beat = meowing ? Math.sin((t - 0.25) * Math.PI * 2 * 2.2) : 0;
+    const sx = 1 + 0.08 * beat;
+    const sy = 1 - 0.07 * beat;
+    const rot = Math.sin(t * 9) * 0.07 * Math.min(1, t * 2);
+    const full = (Math.min(W, H) * 1.05) / im.size;
+    const k = im.from.k + (full - im.from.k) * p;
+    const ccx = im.from.x + (W / 2 - im.from.x) * Math.min(1, p);
+    const ccy = im.from.y + (H * 0.54 - im.from.y) * Math.min(1, p);
+    const pic = meowing || t < 0.25 ? im.open : im.blep;
+    ctx.translate(ccx, ccy);
+    ctx.rotate(rot);
+    ctx.scale(k * sx, k * sy);
     ctx.imageSmoothingEnabled = false;
-    // colour split: tinted ghosts behind, so only the edges fringe
-    const split = 8 + Math.random() * 22;
-    ctx.globalAlpha = 0.8 * fade;
-    ctx.drawImage(im.red, dx - split, dy, dw, dh);
-    ctx.drawImage(im.cyan, dx + split, dy + split * 0.3, dw, dh);
-    ctx.globalAlpha = fade;
-    ctx.drawImage(im.face, dx, dy, dw, dh);
-    // glitch slices torn sideways
-    const slices = 2 + Math.floor(Math.random() * 6);
-    for (let i = 0; i < slices; i++) {
-      const y = Math.random() * H;
-      const h = 6 + Math.random() * 60;
-      const off = (Math.random() * 2 - 1) * 120;
-      ctx.drawImage(ctx.canvas, 0, y * (ctx.canvas.height / H), ctx.canvas.width, h * (ctx.canvas.height / H), off, y, W, h);
+    ctx.drawImage(pic, -im.cx, -im.cy);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // a big bouncy MEOW!
+    if (t > 0.2 && pout > 0.2) {
+      const word = t < 1.4 ? 'MEOW!' : 'mrrp?';
+      const fs = Math.round(Math.min(W, H) * (t < 1.4 ? 0.13 : 0.08));
+      ctx.font = `700 ${fs}px 'Pixelify Sans', ui-monospace, monospace`;
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      const total = ctx.measureText(word).width;
+      let x0 = W / 2 - total / 2;
+      const pop = Math.min(1, (t - 0.2) * 6) * pout;
+      ctx.globalAlpha = pop;
+      for (let i = 0; i < word.length; i++) {
+        const ch = word[i];
+        const w = ctx.measureText(ch).width;
+        const y = H * 0.12 + Math.sin(t * 10 + i * 0.9) * fs * 0.12;
+        ctx.lineWidth = Math.max(4, fs * 0.14);
+        ctx.strokeStyle = '#2a1438';
+        ctx.strokeText(ch, x0, y);
+        ctx.fillStyle = ['#ff7fae', '#ffd166', '#7fd3ff', '#b49bff', '#ff9f7f'][i % 5];
+        ctx.fillText(ch, x0, y);
+        x0 += w;
+      }
+      ctx.globalAlpha = 1;
     }
-    // scanlines
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 2);
-    // flashes: white at the start, then red and black flickers
-    if (t > LUNGE && t < LUNGE + 0.08) {
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, W, H);
-    } else if (Math.random() < 0.12) {
-      ctx.fillStyle = Math.random() < 0.6 ? 'rgba(255,20,40,0.35)' : 'rgba(0,0,0,0.7)';
-      ctx.fillRect(0, 0, W, H);
+    // little hearts puffing out around it
+    for (let i = 0; i < 10; i++) {
+      const ang = i * 0.63 + t * 0.6;
+      const r = Math.min(W, H) * (0.36 + 0.1 * Math.sin(t * 3 + i)) * Math.min(1, p);
+      const hx = W / 2 + Math.cos(ang) * r * 1.3, hy = H * 0.54 + Math.sin(ang) * r;
+      const hs = Math.max(3, Math.round(Math.min(W, H) / 160));
+      ctx.globalAlpha = 0.85 * pout * Math.min(1, t * 3);
+      ctx.fillStyle = '#ff6f9f';
+      for (const [px, py] of [[1, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [1, 2], [2, 2], [3, 2], [2, 3]]) ctx.fillRect(Math.round(hx + px * hs), Math.round(hy + py * hs), hs, hs);
     }
     ctx.restore();
   }
@@ -2420,6 +2460,9 @@ export class OverlayEngine {
     if (s.mode === 'belly' || s.mode === 'purr') look.eyes = 'happy';
     if (s.mode === 'beg') look.eyes = 'wide';
     if (s.mode === 'groom') look.paw = 1;
+    // what the brain asks for (slow blink, yawn) wins
+    if (this.sim.look) look.eyes = this.sim.look;
+    if (this.sim.yawnOpen > 0.1) look.mouth = Math.max(look.mouth ?? 0, this.sim.yawnOpen);
     return look;
   }
 

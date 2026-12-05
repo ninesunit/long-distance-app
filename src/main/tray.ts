@@ -1,6 +1,6 @@
 import { Tray, Menu, app, nativeImage } from 'electron';
 import path from 'path';
-import { openHub, toggleDock } from './windows';
+import { openHub, rescueDock, toggleDock } from './windows';
 
 let tray: Tray | null = null;
 
@@ -12,6 +12,7 @@ export function createTray(rendererDir: string) {
     Menu.buildFromTemplate([
       { label: 'Open Long Distance', click: () => openHub('home') },
       { label: 'Show or hide the dock', click: () => toggleDock() },
+      { label: 'Find the dock (move it back on screen)', click: () => rescueDock(true) },
       { type: 'separator' },
       {
         label: 'Quit',

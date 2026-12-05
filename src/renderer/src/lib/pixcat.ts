@@ -198,6 +198,31 @@ function cleanFringe(d: Uint8ClampedArray, W: number, H: number) {
       }
     }
   for (const key of clear) d[key * 4 + 3] = 0;
+  // then mend gaps in the outline: a light pixel on the edge of the cat, next to
+  // outline pixels, takes the outline's colour so the edge reads as one clean line
+  const edge = (x: number, y: number) => A(x, y) > 40 && (A(x + 1, y) <= 40 || A(x - 1, y) <= 40 || A(x, y + 1) <= 40 || A(x, y - 1) <= 40);
+  const fix: [number, number][] = [];
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      if (!edge(x, y) || lum(x, y) < 110) continue;
+      let src = -1, darkEdges = 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (dark(nx, ny) && edge(nx, ny)) {
+          darkEdges++;
+          if (src < 0) src = (ny * W + nx) * 4;
+        }
+      }
+      // a gap is bridged by outline on two sides
+      if (darkEdges >= 2) fix.push([y * W + x, src]);
+    }
+  for (const [key, from] of fix) {
+    const k = key * 4;
+    d[k] = d[from];
+    d[k + 1] = d[from + 1];
+    d[k + 2] = d[from + 2];
+    d[k + 3] = 255;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +317,11 @@ function wear(d: Uint8ClampedArray, W: number, H: number, a: RawAnchor, dirt: nu
     for (let x = 0; x < W; x++) {
       const k = (y * W + x) * 4;
       if (d[k + 3] < 250 || same(d, k, INK) || same(d, k, PINK)) continue;
+      if (elder) {
+        // the whole coat greys a little with age
+        const L = 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2];
+        for (let c = 0; c < 3; c++) d[k + c] = d[k + c] * 0.72 + (L * 0.92 + 18) * 0.28;
+      }
       if (elder && ((x - fx) / (g * 0.85)) ** 2 + ((y - (fy + g * 0.5)) / (g * 0.55)) ** 2 < 1 && hash(x, y) < 0.7) {
         for (let c = 0; c < 3; c++) d[k + c] = d[k + c] * 0.55 + 235 * 0.45;
         continue;
@@ -410,6 +440,40 @@ let work: { c: HTMLCanvasElement; x: CanvasRenderingContext2D } | null = null;
 let piece: { c: HTMLCanvasElement; x: CanvasRenderingContext2D } | null = null;
 const rgb = (c: number[]) => `rgb(${c[0]},${c[1]},${c[2]})`;
 
+/**
+ * Swing legs by shearing their strips: the paw moves most, the hip not at all.
+ * Each strip only takes pixels from inside itself, so nothing tears or leaks.
+ */
+function swingBackLegs(x: CanvasRenderingContext2D, foot: number, strips: [number, number, number][]) {
+  const top = foot - 7;
+  const h = foot - top + 2;
+  const x1 = Math.max(...strips.map((s) => s[1]));
+  const img = x.getImageData(0, top, x1, h);
+  const src = new Uint8ClampedArray(img.data);
+  const d = img.data;
+  for (let r = 0; r < h; r++) {
+    const f = Math.min(1, Math.max(0, r / 7));
+    for (const [s0, s1, amt] of strips) {
+      const sh = Math.round(amt * f);
+      if (!sh) continue;
+      for (let c = s0; c < s1; c++) {
+        const sc = c - sh;
+        const k = (r * x1 + c) * 4;
+        if (sc < s0 || sc >= s1) {
+          d[k + 3] = 0;
+          continue;
+        }
+        const q = (r * x1 + sc) * 4;
+        d[k] = src[q];
+        d[k + 1] = src[q + 1];
+        d[k + 2] = src[q + 2];
+        d[k + 3] = src[q + 3];
+      }
+    }
+  }
+  x.putImageData(img, 0, top);
+}
+
 /** Which drawn pose a requested pose uses. */
 function basePose(o: CatOpts): { base: string; flipV: boolean; dip: boolean; paw: boolean } {
   const name = o.pose.split('_')[0];
@@ -459,6 +523,11 @@ export function renderPix(o: CatOpts, breedId: string | null | undefined): PixRe
   let eyes = o.eyes ?? (suffix === 'blink' ? 'closed' : suffix === 'happy' ? 'happy' : 'open');
   if (bp.paw) eyes = 'closed';
   if (bp.base === 'sleep') eyes = 'closed';
+  // life stage: kittens (1 at birth, 0 from about half grown) and old cats
+  const g = Math.max(0, Math.min(1, o.growth ?? 1));
+  const kit = Math.max(0, Math.min(1, (0.6 - g) / 0.6));
+  // an old cat looks a little sleepy most of the time
+  if (o.elder && eyes === 'open') eyes = 'half';
   // artist-drawn closed and happy faces where there are some
   const v: '' | 'blink' | 'happy' = eyes === 'closed' && variant(bp.base, 'blink') ? 'blink' : eyes === 'happy' && variant(bp.base, 'happy') ? 'happy' : '';
   const p = prepare(bp.base, v, breedId, o.dirt ?? 0, !!o.elder);
@@ -477,6 +546,23 @@ export function renderPix(o: CatOpts, breedId: string | null | undefined): PixRe
   x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, W, H);
   x.drawImage(p.canvas, 0, 0);
+
+  // walking: the drawn frames only really move the front legs, so the two back
+  // legs swing here, one forward while the other goes back
+  if (bp.base.startsWith('walk')) {
+    const ph = o.phase ?? (parseInt(bp.base.slice(4), 10) * Math.PI) / 2;
+    const swing = 2.8 * Math.sin(ph + 0.6);
+    swingBackLegs(x, a.foot, [[0, 18, swing], [18, 33, -swing]]);
+  }
+
+  // kittens: softer, lighter fluff (under the eyes, so those stay dark)
+  if (kit > 0.05) {
+    x.save();
+    x.globalCompositeOperation = 'source-atop';
+    x.fillStyle = `rgba(255,248,252,${0.13 * kit})`;
+    x.fillRect(0, 0, W, H);
+    x.restore();
+  }
 
   // eyes, both from the same template so they always agree
   const iris = breedById(breedId).eyes ? hex(breedById(breedId).eyes!) : null;
@@ -506,6 +592,14 @@ export function renderPix(o: CatOpts, breedId: string | null | undefined): PixRe
         continue;
       }
       const cut = eyes === 'half' ? top + Math.ceil((bot - top + 1) / 2) : -99;
+      // kittens have big round eyes: the dark of the eye grows a pixel or two
+      if (kit > 0.2) {
+        const grow: [number, number][] = kit > 0.55 ? [[0, 1], [-inner, 0], [-inner, 1]] : [[0, 1]];
+        for (const q of e.px) {
+          if (q.dy < cut || q.glint) continue;
+          for (const [ox, oy] of grow) dot(e.cx + q.dx + ox + gx, e.cy + q.dy + oy + gy, INK);
+        }
+      }
       for (const q of e.px) {
         if (q.dy < cut) continue;
         const X = e.cx + q.dx + gx;
@@ -524,6 +618,28 @@ export function renderPix(o: CatOpts, breedId: string | null | undefined): PixRe
         dot(e.cx, e.cy + top - 2, INK);
       }
       if (eyes === 'wide') dot(e.cx + mid + gx, e.cy + bot + 1 + gy, INK);
+    }
+  }
+
+  // kittens: a little tuft of hair on top
+  if (kit > 0.05) {
+    if (kit > 0.15 && bp.base !== 'sleep') {
+      const hx = Math.round(a.ears.length === 2 ? (a.ears[0][0] + a.ears[1][0]) / 2 : a.face[0]);
+      const col = x.getImageData(hx, 0, 1, H).data;
+      let top = -1;
+      for (let y = 0; y < H; y++) if (col[y * 4 + 3] > 200) {
+        top = y;
+        break;
+      }
+      if (top > 3) {
+        x.fillStyle = rgb(INK);
+        x.fillRect(hx, top - 1, 1, 1);
+        x.fillRect(hx - 1, top - 2, 1, 1);
+        if (kit > 0.5) {
+          x.fillRect(hx + 1, top - 1, 1, 1);
+          x.fillRect(hx + 2, top - 2, 1, 1);
+        }
+      }
     }
   }
 

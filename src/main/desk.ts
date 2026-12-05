@@ -149,12 +149,25 @@ export class Desk {
     (globalThis as any).__ldDesk = this;
     this.api = loadApi();
     this.debug.api = !!this.api;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => this.poll(), 140);
+    this.stop();
+    this.loop();
   }
 
+  /** Poll slowly while nothing moves, and quickly while a window is being dragged, so the cat rides it smoothly. */
+  private loop() {
+    let changed = false;
+    try {
+      changed = this.poll();
+    } catch {
+      changed = false;
+    }
+    if (changed) this.fastUntil = Date.now() + 600;
+    this.timer = setTimeout(() => this.loop(), Date.now() < this.fastUntil ? 33 : 140);
+  }
+  private fastUntil = 0;
+
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
 
@@ -169,7 +182,8 @@ export class Desk {
     return s;
   }
 
-  private poll() {
+  /** Returns true when the windows moved since last time. */
+  private poll(): boolean {
     const idle = powerMonitor.getSystemIdleTime();
     let ledges: Ledge[] = [];
     if (this.api) {
@@ -192,9 +206,11 @@ export class Desk {
     }
     const key = JSON.stringify(ledges.map((l) => [l.id, Math.round(l.x0), Math.round(l.x1), Math.round(l.y), l.front ? 1 : 0]));
     const idleBucket = Math.min(idle, 3600);
-    if (key === this.last && Math.abs(idleBucket - this.lastIdle) < 5) return;
+    const moved = key !== this.last;
+    if (!moved && Math.abs(idleBucket - this.lastIdle) < 5) return false;
     this.last = key;
     this.lastIdle = idleBucket;
     this.send({ ledges, idle, t: Date.now() });
+    return moved;
   }
 }

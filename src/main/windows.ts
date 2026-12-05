@@ -141,6 +141,8 @@ export function createOverlay(): BrowserWindow {
     const b = appDisplay().bounds;
     overlay.setBounds(b);
     overlay.webContents.send('screen', screenInfo());
+    // the dock may have been on the screen that went away
+    setTimeout(() => rescueDock(), 300);
   };
   screen.on('display-metrics-changed', refit);
   screen.on('display-added', refit);
@@ -170,11 +172,29 @@ export function getOverlay() {
 // Dock: the little floating bar of buttons.
 // ---------------------------------------------------------------------------
 
+/**
+ * Keep a dock window fully on a screen that exists. Saved positions can belong
+ * to a monitor that has since been unplugged: then it comes to the app's screen.
+ */
 function onScreen(b: { x: number; y: number; width: number; height: number }) {
-  const d = screen.getDisplayMatching(b).workArea;
-  const x = Math.min(Math.max(b.x, d.x - b.width + 60), d.x + d.width - 60);
-  const y = Math.min(Math.max(b.y, d.y), d.y + d.height - Math.min(b.height, 60));
+  const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+  const all = screen.getAllDisplays();
+  const home = all.find((d) => cx >= d.workArea.x && cx < d.workArea.x + d.workArea.width && cy >= d.workArea.y && cy < d.workArea.y + d.workArea.height);
+  const d = (home ?? appDisplay()).workArea;
+  const x = Math.min(Math.max(b.x, d.x), d.x + Math.max(0, d.width - b.width));
+  const y = Math.min(Math.max(b.y, d.y), d.y + Math.max(0, d.height - b.height));
   return { ...b, x: Math.round(x), y: Math.round(y) };
+}
+
+/** Bring the dock back onto a screen (after a monitor was unplugged, or on request). */
+export function rescueDock(reset = false) {
+  if (!dock || dock.isDestroyed()) return;
+  if (reset) {
+    miniAnchor = null;
+    const wa = appDisplay().workArea;
+    dock.setBounds(dockMini ? { x: wa.x + wa.width - MINI - 24, y: wa.y + wa.height - MINI - 24, width: MINI, height: MINI } : fullBounds({ x: null, y: null, vx: null, vy: null }));
+  } else dock.setBounds(onScreen(dock.getBounds()));
+  if (!dock.isVisible()) dock.showInactive();
 }
 
 type DockPos = { x: number | null; y: number | null; edge?: 'bottom' | 'right'; mini?: boolean; mx?: number | null; my?: number | null; vx?: number | null; vy?: number | null };
