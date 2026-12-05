@@ -329,6 +329,11 @@ export class OverlayEngine {
     return { x: c.x, h: this.groundY - c.y, speed: c.speed, still: (performance.now() - c.movedAt) / 1000 };
   }
 
+  /** The mouse left this screen (onto another monitor): it is not resting on an edge. */
+  cursorLeft() {
+    this.cursor = null;
+  }
+
   private trackCursor(x: number, y: number) {
     const now = performance.now();
     const c = this.cursor;
@@ -662,6 +667,7 @@ export class OverlayEngine {
     if (lvl > this.lastLevel) {
       this.lastLevel = lvl;
       this.cb.levelUp(lvl);
+      if (lvl % 5 === 0 || lvl <= 3) this.remember(`level:${lvl}`, `Reached level ${lvl}`, 'star');
     }
     const d = this.sim.drives;
     const drives = { play: Math.round(d.play), affection: Math.round(d.affection), curiosity: Math.round(d.curiosity) };
@@ -816,6 +822,10 @@ export class OverlayEngine {
         break;
       case 'plane':
         if (m.by !== this.me) this.planeIn(m.text);
+        break;
+      case 'edge-hand':
+        if (m.by === this.me) break;
+        this.partnerHand = m.on ? { side: m.side, y: m.y * this.H, at: performance.now(), shown: this.partnerHand?.shown ?? performance.now() } : null;
         break;
       case 'knock':
         if (m.by !== this.me) this.knockIn(m.side, m.y);
@@ -1301,7 +1311,10 @@ export class OverlayEngine {
       this.lastRub = performance.now();
       const r = this.sim.rubBelly();
       if (r === 'purr') this.fx.emit('heart', x, y - 10 * this.S, 1, { spread: 0.6 });
-      if (r === 'grab') this.fx.emit('sparkle', x, y, 6, { spread: 1.2 });
+      if (r === 'grab') {
+        this.fx.emit('sparkle', x, y, 6, { spread: 1.2 });
+        this.remember('first:grab', 'Caught someone with the belly trap', 'paw');
+      }
     }
     if (overCat !== this.hoverCat) {
       this.hoverCat = overCat;
@@ -1369,6 +1382,7 @@ export class OverlayEngine {
     if (pl) {
       pl.open = true;
       play('paper');
+      this.remember('first:plane', 'Caught the first paper plane', 'letter');
       this.fx.emit('sparkle', pl.x, pl.y, 8);
       this.cb.planeOpened?.(pl.text);
       return;
@@ -1494,6 +1508,7 @@ export class OverlayEngine {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.voiceLevel *= Math.exp(-dt * 9);
+    this.tickHands(now);
     // A partner who vanished mid-hug must not leave it stuck.
     if (!this.connected) this.partnerHold = false;
 
@@ -1597,6 +1612,9 @@ export class OverlayEngine {
           this.persistPet(true);
           ld.put('couple', 'cat', rec);
           this.cb.catTravel?.(rec.how === 'fling' ? 'flung' : rec.how === 'wander' ? 'wandered' : 'left');
+          if (rec.how === 'fling') this.remember('first:fling', 'Flew all the way to the other screen', 'star');
+          else if (rec.how === 'wander') this.remember('first:wander', 'Wandered off to see the other one by itself', 'cat');
+          else this.remember('first:visit', 'First trip to the other screen', 'cat');
         } else if (want) {
           // nowhere to go (partner went offline on the way): come straight back
           this.sim.enter(this.view.x > this.W / 2 ? 'right' : 'left');
@@ -1842,6 +1860,7 @@ export class OverlayEngine {
     } else this.togetherT = 0;
 
     if (this.prints || this.wave) this.drawArrivals(ctx);
+    if (this.myHand || this.partnerHand) this.drawHands(ctx, t);
     if (this.planes.length) this.drawPlanes(ctx, dt);
     if (this.knocks.length) this.drawKnocks(ctx);
     this.care.drawOnCat(ctx);
@@ -1850,6 +1869,127 @@ export class OverlayEngine {
     this.drawLaser(ctx, t);
     this.care.drawTool(ctx, t);
     if (this.scareT >= 0) this.drawScare(ctx, dt);
+  }
+
+  // ---- the diary -----------------------------------------------------------
+
+  /**
+   * Note a moment in the cat's diary. The id makes "firsts" happen once: a
+   * record that already exists is left alone.
+   */
+  private remembered = new Set<string>();
+  remember(id: string, text: string, icon = 'heart') {
+    if (this.remembered.has(id)) return;
+    this.remembered.add(id);
+    const at = Date.now();
+    ld.get('moments', id)
+      .then((r: Rec | null) => {
+        if (!r || r.deleted) ld.put('moments', id, { text, icon, at, ...(this.me ? { by: this.me } : {}) });
+      })
+      .catch(() => {});
+  }
+
+  // ---- holding hands at the shared edge -------------------------------------
+
+  /** Your cursor resting on a side edge: a hand reaches over to your partner. */
+  myHand: { side: 'left' | 'right'; y: number; since: number } | null = null;
+  partnerHand: { side: 'left' | 'right'; y: number; at: number; shown: number } | null = null;
+  private edgeSince = 0;
+  private edgeSide: 'left' | 'right' | null = null;
+  private handSent = { on: false, y: 0, at: 0 };
+  private clasped = 0; // since when both hands meet (0 = not)
+  private lastClaspFx = 0;
+
+  get holdingHands() {
+    return this.clasped > 0;
+  }
+
+  private tickHands(now: number) {
+    const c = this.cursor;
+    const busy = !!this.drag || !!this.care.tool || this.scareT >= 0 || this.localLaser != null;
+    const side = c && !busy ? (c.x <= 3 ? 'left' : c.x >= this.W - 4 ? 'right' : null) : null;
+    if (side !== this.edgeSide) {
+      this.edgeSide = side;
+      this.edgeSince = now;
+    }
+    const want = !!side && this.connected && !!this.partnerId && now - this.edgeSince > 700;
+    if (want && c) this.myHand = { side: side!, y: c.y, since: this.myHand?.since ?? now };
+    else this.myHand = null;
+    // tell the partner (their left edge is our right edge), with a keepalive
+    const on = !!this.myHand;
+    const y = this.myHand?.y ?? 0;
+    const s = this.handSent;
+    if (on !== s.on || (on && (Math.abs(y - s.y) > 12 || now - s.at > 2000) && now - s.at > 90)) {
+      s.on = on;
+      s.y = y;
+      s.at = now;
+      if (this.connected && this.partnerId) sendLive({ t: 'edge-hand', by: this.me, on, side: this.myHand?.side === 'right' ? 'left' : 'right', y: Math.max(0, Math.min(1, y / this.H)) });
+    }
+    if (this.partnerHand && now - this.partnerHand.at > 5000) this.partnerHand = null;
+    // both reaching across the same edge: the hands meet
+    const meet = !!this.myHand && !!this.partnerHand && this.myHand.side === this.partnerHand.side;
+    if (meet && !this.clasped) {
+      this.clasped = now;
+      play('heart');
+      this.remember('first:hands', 'Saw you two holding hands across the screens', 'heart');
+      // the cat trots over to see what the fuss is about
+      if (this.hasCat && this.catVisible && !this.sim.gone && Math.random() < 0.7) this.sim.goSniff(this.myHand!.side === 'right' ? this.W - 60 * this.S : 60 * this.S);
+    } else if (!meet) this.clasped = 0;
+  }
+
+  private drawHands(ctx: CanvasRenderingContext2D, t: number) {
+    const now = performance.now();
+    const p = Math.max(2, Math.round(this.S * 1.6));
+    // a hand reaching in from the right edge: thumb on top, three fingertips, wrist off screen
+    const HAND = [
+      '.....oooo.......',
+      '...oofffoooooooo',
+      '.oooffffffffffff',
+      'offfofffffffffff',
+      '.ooooffffffffff',
+      'offffofffffffff',
+      '.oooofffffffffff',
+      'offfoffffffffff',
+      '.oooffffffffffff',
+      '...ooooooooooooo',
+    ].map((r) => r.padEnd(16, 'f'));
+    const draw = (side: 'left' | 'right', y: number, col: string, reach: number, alpha: number) => {
+      const w = HAND[0].length;
+      const right = side === 'right';
+      const x0 = right ? this.W - reach * w * p : -(1 - reach) * w * p;
+      ctx.globalAlpha = alpha;
+      for (let r = 0; r < HAND.length; r++)
+        for (let c = 0; c < w; c++) {
+          const k = HAND[r][right ? c : w - 1 - c];
+          if (k === '.') continue;
+          ctx.fillStyle = k === 'o' ? '#2a1438' : col;
+          ctx.fillRect(Math.round(x0 + c * p), Math.round(y - (HAND.length / 2) * p + r * p), p, p);
+        }
+      ctx.globalAlpha = 1;
+    };
+    const mine = this.myHand;
+    const theirs = this.partnerHand;
+    if (this.clasped && mine && theirs) {
+      // the two hands side by side at the edge, gently squeezing
+      const squeeze = Math.sin(t * 3) > 0.92 ? 1 : 0;
+      const y = (mine.y + theirs.y) / 2;
+      draw(theirs.side, y + 3 * p + squeeze * p, '#ffd6bf', 1, 1);
+      draw(mine.side, y - 3 * p - squeeze * p, '#d8c6f2', 0.92, 1);
+      if (now - this.lastClaspFx > 900) {
+        this.lastClaspFx = now;
+        const x = mine.side === 'right' ? this.W - 14 * p : 14 * p;
+        this.fx.emit('heart', x, y - 10 * p, 2);
+      }
+      return;
+    }
+    if (theirs) {
+      const reach = Math.min(1, (now - theirs.shown) / 350);
+      draw(theirs.side, theirs.y, '#ffd6bf', 0.25 + 0.75 * reach, 1);
+    }
+    if (mine) {
+      const reach = Math.min(1, (now - mine.since) / 350);
+      draw(mine.side, mine.y, '#d8c6f2', 0.25 + 0.75 * reach, 0.55);
+    }
   }
 
   // ---- paper planes and knocks ---------------------------------------------
@@ -1962,14 +2102,19 @@ export class OverlayEngine {
   // ---- the jumpscare ------------------------------------------------------
 
   private scareT = -1;
-  private scareImg: { face: HTMLCanvasElement; red: HTMLCanvasElement; cyan: HTMLCanvasElement; cx: number; cy: number; size: number } | null = null;
+  private scareImg: { face: HTMLCanvasElement; red: HTMLCanvasElement; cyan: HTMLCanvasElement; cx: number; cy: number; size: number; from: { x: number; y: number; k: number } } | null = null;
   private static SCARE_SECS = 2.6;
 
   /** Send the scare to the partner's screen. */
-  sendScare(): boolean {
+  /** The scare plays on whichever screen the cat is on right now. */
+  sendScare(): 'here' | 'there' | false {
+    if (this.hasCat) {
+      this.scare();
+      return 'here';
+    }
     if (!this.connected || !this.partnerId) return false;
     sendLive({ t: 'scare', by: this.me });
-    return true;
+    return 'there';
   }
 
   /** The cat's face fills the whole screen with a horrible meow. */
@@ -2022,10 +2167,15 @@ export class OverlayEngine {
       return t;
     };
     const size = Math.max(10, a.earGap * 3.1);
-    this.scareImg = { face: c, red: tint('#ff2040'), cyan: tint('#20e0ff'), cx: a.face[0], cy: a.face[1] + g * 0.35, size };
+    // it lunges out of the cat itself (or the middle of the screen if it is not here)
+    const b = this.catBox;
+    const seen = this.hasCat && this.catVisible && !this.sim.gone && b.w > 0;
+    const k0 = seen ? b.w / Math.max(1, a.box.x1 - a.box.x0) : 1;
+    const from = seen ? { x: b.x + b.w / 2, y: b.y + b.h * 0.3, k: k0 } : { x: this.W / 2, y: this.H / 2, k: 1 };
+    this.scareImg = { face: c, red: tint('#ff2040'), cyan: tint('#20e0ff'), cx: a.face[0], cy: a.face[1] + g * 0.35, size, from };
     this.scareT = 0;
     this.cb.scare?.(true);
-    scream().catch(() => {});
+    setTimeout(() => scream().catch(() => {}), 110); // lands with the snap
   }
 
   private drawScare(ctx: CanvasRenderingContext2D, dt: number) {
@@ -2042,18 +2192,24 @@ export class OverlayEngine {
     const W = this.W;
     const H = this.H;
     const fade = t > T - 0.35 ? (T - t) / 0.35 : 1;
+    const LUNGE = 0.18;
+    const lu = Math.min(1, t / LUNGE);
+    const e = lu * lu * lu; // slow start, then it snaps at you
     ctx.save();
-    ctx.globalAlpha = fade;
+    ctx.globalAlpha = fade * (0.35 + 0.65 * lu);
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
-    // a punch in, then a slow creep closer
-    const punch = t < 0.14 ? 1.5 - (t / 0.14) * 0.5 : 1 + (t - 0.14) * 0.06;
-    const k = (Math.max(W, H) / im.size) * punch;
-    const shake = (t < 1.6 ? 46 : 14) * (1 - Math.min(1, t / T) * 0.6);
+    ctx.globalAlpha = fade;
+    // out of the cat, a punch in, then a slow creep closer
+    const full = (Math.max(W, H) / im.size) * (t < LUNGE ? 1.15 : 1.15 - Math.min(0.15, (t - LUNGE) * 1.2) + Math.max(0, t - LUNGE - 0.12) * 0.06);
+    const k = im.from.k + (full - im.from.k) * e;
+    const ccx = im.from.x + (W / 2 - im.from.x) * e;
+    const ccy = im.from.y + (H / 2 - im.from.y) * e;
+    const shake = t < LUNGE ? 0 : (t < 1.6 ? 46 : 14) * (1 - Math.min(1, t / T) * 0.6);
     const sx = (Math.random() * 2 - 1) * shake;
     const sy = (Math.random() * 2 - 1) * shake;
-    const dx = W / 2 - im.cx * k + sx;
-    const dy = H / 2 - im.cy * k + sy;
+    const dx = ccx - im.cx * k + sx;
+    const dy = ccy - im.cy * k + sy;
     const dw = im.face.width * k;
     const dh = im.face.height * k;
     ctx.imageSmoothingEnabled = false;
@@ -2076,7 +2232,7 @@ export class OverlayEngine {
     ctx.fillStyle = 'rgba(0,0,0,0.22)';
     for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 2);
     // flashes: white at the start, then red and black flickers
-    if (t < 0.09) {
+    if (t > LUNGE && t < LUNGE + 0.08) {
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, W, H);
     } else if (Math.random() < 0.12) {
@@ -2102,11 +2258,15 @@ export class OverlayEngine {
     const who = this.care.bowls.by || this.me || 'solo';
     by[who] = Math.round(((by[who] ?? 0) + meals) * 100) / 100;
     const next: PetData = { ...this.pet, fedBy: by };
+    this.remember('first:bowl', 'First meal from the bowl', 'paw');
     if (next.grow != null || next.growBase != null) {
       const before = growthOf(next).stage;
       next.grow = Math.round(((next.grow ?? 0) + meals * GROW_PER_MEAL) * 10000) / 10000;
       const after = growthOf(next).stage;
-      if (after !== before) this.cb.grewUp?.(after);
+      if (after !== before) {
+        this.cb.grewUp?.(after);
+        this.remember(`grew:${after}:${next.adoptedAt ?? 0}`, after === 'teen' ? 'Grew into a gangly teen' : after === 'adult' ? 'All grown up' : 'Became a wise old elder', 'cat');
+      }
     }
     this.pet = next;
     this.dirtyNeeds++;
@@ -2119,12 +2279,15 @@ export class OverlayEngine {
       case 'soap':
         return sim.soap();
       case 'shower':
+        this.remember('first:bath', 'First bath. Not impressed', 'star');
         return sim.shower();
       case 'brush':
+        this.remember('first:brush', 'First brushing', 'heart');
         return sim.brushed();
       case 'enough':
         return sim.enough();
       case 'treat':
+        this.remember('first:treat', 'First treat from your hand', 'heart');
         this.meowUntil = performance.now() + 900;
         return sim.takeTreat();
       case 'sniff':

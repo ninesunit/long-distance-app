@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ld, bus, useCollection, useIdentity, useNow, useRecord } from '../../lib/api';
-import type { BowlsRec, CatHome } from '@shared/types';
+import type { BowlsRec, CatHome, Moment } from '@shared/types';
 import { toolIcon, TOOL_LABEL, type ToolKind } from '../../overlay/engine/care';
 import { play } from '../../lib/sfx';
-import { ACCESSORIES, TOYS, toyDef, toyPath, accPath, type ToyCategory } from '../../lib/sprites';
+import { ACCESSORIES, TOYS, toyDef, toyPath, accPath, iconPath, type ToyCategory } from '../../lib/sprites';
 import { currentNeeds, growthOf, personalityOf, levelProgress, moodOf, petXp, DEFAULT_PET } from '../../lib/needs';
 import { Bar, CatPreview, Icon, PageHeader, Segmented, rise, stagger } from '../../ui/kit';
 import { ago } from '../../lib/time';
@@ -181,6 +181,8 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
         </motion.section>
       </div>
 
+      <Diary pet={pet} me={ident?.deviceId} partnerName={ident?.partnerName ?? 'Partner'} />
+
       <GrowCard pet={pet} me={ident?.deviceId} partner={ident?.partnerId ?? undefined} partnerName={ident?.partnerName ?? 'Partner'} />
 
       <motion.section className="card" variants={rise}>
@@ -349,6 +351,47 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
 }
 
 /** Tug of war for the cat's heart: who has been looking after it more lately. */
+function Diary({ pet, me, partnerName }: { pet: PetData; me?: string; partnerName: string }) {
+  const now = useNow(60_000);
+  const { recs } = useCollection<Moment>('moments');
+  const [all, setAll] = useState(false);
+  const list = useMemo(() => recs.filter((r) => !r.deleted && r.data?.text).sort((a, b) => b.data.at - a.data.at), [recs]);
+  const shown = all ? list : list.slice(0, 6);
+  return (
+    <motion.section className="card diary" variants={rise}>
+      <div className="row section-head">
+        <h3>{pet.name}'s diary</h3>
+        <span className="muted small">Little things it remembers. It writes in it by itself.</span>
+      </div>
+      {list.length === 0 && <div className="faint small">Nothing yet. Fill its bowls, give it a bath, send a paper plane...</div>}
+      <ul className="diary-list">
+        {shown.map((r, i) => (
+          <motion.li key={r.id} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.03 }}>
+            <img className="px" src={iconPath(r.data.icon || 'heart')} />
+            <span className="diary-text">{r.data.text}</span>
+            <span className="faint small">
+              {r.data.by && r.data.by !== me ? `at ${partnerName}'s, ` : ''}
+              {ago(r.data.at, now)}
+            </span>
+          </motion.li>
+        ))}
+        {(all || list.length <= 6) && (
+          <li className="diary-born">
+            <img className="px" src={iconPath('star')} />
+            <span className="diary-text">Born</span>
+            <span className="faint small">{ago(pet.born, now)}</span>
+          </li>
+        )}
+      </ul>
+      {list.length > 6 && (
+        <button className="btn sm diary-more" onClick={() => setAll((v) => !v)}>
+          {all ? 'Show less' : `Show all ${list.length}`}
+        </button>
+      )}
+    </motion.section>
+  );
+}
+
 const STAGE_LABEL = { kitten: 'Kitten', teen: 'Teen', adult: 'Adult', elder: 'Elder' } as const;
 
 function GrowCard({ pet, me, partner, partnerName }: { pet: PetData; me?: string; partner?: string; partnerName: string }) {
@@ -366,7 +409,9 @@ function GrowCard({ pet, me, partner, partnerName }: { pet: PetData; me?: string
       return;
     }
     const base = pet.grow ?? 0;
-    ld.patch('pet', 'main', { grow: base, growBase: base, adoptedAt: Date.now(), fedBy: {} }, DEFAULT_PET);
+    const now = Date.now();
+    ld.patch('pet', 'main', { grow: base, growBase: base, adoptedAt: now, fedBy: {} }, DEFAULT_PET);
+    ld.put('moments', `adopt:${now}`, { text: 'Came home as a tiny kitten', icon: 'cat', at: now, ...(me ? { by: me } : {}) });
     play('sparkle');
     setSure(false);
   };

@@ -583,7 +583,7 @@ export default function OverlayApp() {
     }
     if (m.t === 'scare-local') {
       const ok = engine.current?.sendScare();
-      if (!ok) toast({ title: 'Nobody to scare', body: 'Your partner is not connected right now.', icon: 'cat' });
+      if (!ok) toast({ title: 'The cat is out of reach', body: 'It is on the other screen and that computer is not connected.', icon: 'cat' });
     }
     if (m.t === 'tool') engine.current?.setTool(m.kind);
     if (m.t === 'update-ready')
@@ -763,11 +763,14 @@ export default function OverlayApp() {
       document.body.style.cursor = '';
     };
     const ctx = (ev: MouseEvent) => ev.preventDefault();
+    const leave = () => engine.current?.cursorLeft();
+    document.addEventListener('mouseleave', leave);
     window.addEventListener('mousemove', move);
     window.addEventListener('mousedown', down);
     window.addEventListener('mouseup', up);
     window.addEventListener('contextmenu', ctx);
     return () => {
+      document.removeEventListener('mouseleave', leave);
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mousedown', down);
       window.removeEventListener('mouseup', up);

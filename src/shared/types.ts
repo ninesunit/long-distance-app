@@ -16,7 +16,8 @@ export type Collection =
   | 'answers' // daily question answers, id "<day>:<deviceId>"
   | 'dates' // countdowns / plans
   | 'milestones' // memories timeline entries
-  | 'gifts'; // trinkets the cat found, links and notes sent as parcels
+  | 'gifts' // trinkets the cat found, links and notes sent as parcels
+  | 'moments'; // the cat's diary: one record per moment worth remembering
 
 export const COLLECTIONS: Collection[] = [
   'people',
@@ -31,6 +32,7 @@ export const COLLECTIONS: Collection[] = [
   'dates',
   'milestones',
   'gifts',
+  'moments',
 ];
 
 export interface Rec<T = any> {
@@ -191,6 +193,14 @@ export interface PetData {
 }
 
 /** The shared food and water bowls (record couple/bowls). Levels 0-100. */
+/** One line in the cat's diary. */
+export interface Moment {
+  text: string;
+  icon: string; // an icon name from sprites/icons
+  at: number;
+  by?: string; // device that was there
+}
+
 export interface BowlsRec {
   food: number;
   water: number;
@@ -370,6 +380,7 @@ export type LiveMsg =
   | { t: 'toy-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; kind: string }
   | { t: 'scare'; by: string }
   | { t: 'plane'; by: string; text: string }
+  | { t: 'edge-hand'; by: string; on: boolean; side: 'left' | 'right'; y: number } // resting the cursor on the shared edge
   | { t: 'knock'; by: string; side: 'left' | 'right'; y: number }
   | { t: 'attn'; by: string; idle: number }; // how long since this person last touched their computer (s)
 

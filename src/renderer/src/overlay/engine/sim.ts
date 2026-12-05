@@ -62,7 +62,8 @@ export type Mode =
   | 'soap' // being lathered with the sponge
   | 'treat' // taking a treat from your hand
   | 'belly' // rolled over, belly up (a trap)
-  | 'grab'; // the trap: all four paws
+  | 'grab' // the trap: all four paws
+  | 'trip'; // a kitten tripping over its own paws
 
 export interface ToyView {
   id: string;
@@ -1125,7 +1126,9 @@ export class PetSim {
         options.push([(front ? 14 : 9) * (0.5 + D.curiosity / 70), () => this.goClimb(front && Math.random() < 0.6 ? front : pick(ledges))]);
       }
       const calmFlag = flag === 'studying';
-      if (n.energy > 75 && Math.random() < 0.5 && !calmFlag) options.push([3 + (D.play > 70 ? 4 : 0), () => this.startZoomies()]);
+      if (n.energy > 75 && Math.random() < 0.5 && !calmFlag) options.push([(3 + (D.play > 70 ? 4 : 0)) * (this.kitten ? 2.5 : 1), () => this.startZoomies()]);
+      // kittens just have to bat at things
+      if (this.kitten && n.energy > 40 && cur && Math.abs(cur.x - this.x) < 500 * S) options.push([5, () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.6, { mode: 'sniff', dur: 0.8 }, true)]);
       // the midnight crazies
       if (midnight && n.energy > 40 && !calmFlag) options.push([10, () => this.startZoomies()]);
       // Every so often, go and see the other person.
@@ -1254,6 +1257,22 @@ export class PetSim {
     const side = toy.x > this.x ? -1 : 1;
     this.say('!', 1);
     this.walkTo(toy.x + side * this.catW * 0.45, { mode: 'bat', toyId: toy.id }, true);
+  }
+
+  /** Small and wobbly: kittens trip over their own paws. */
+  private get kitten() {
+    return (this.env.size?.() ?? 1) < 0.75;
+  }
+  private tripResume: { toX: number; then?: Plan; run: boolean } | null = null;
+
+  private trip() {
+    const p = this.plan;
+    this.tripResume = p?.toX != null && (p.mode === 'walk' || p.mode === 'run' || p.mode === 'zoomies') ? { toX: p.toX, then: p.then, run: p.mode !== 'walk' } : null;
+    const zoom = this.mode === 'zoomies';
+    this.plan = null;
+    this.set('trip', 1.1);
+    if (zoom && this.tripResume) this.tripResume.run = true;
+    this.env.sound('thud');
   }
 
   private startZoomies() {
@@ -1589,6 +1608,10 @@ export class PetSim {
         const to = this.plan?.toX ?? this.x;
         const dir = Math.sign(to - this.x);
         this.facing = dir >= 0 ? 1 : -1;
+        if (this.kitten && this.abs < 2 && Math.abs(to - this.x) > 80 * S && Math.random() < dt * 0.15) {
+          this.trip();
+          break;
+        }
         this.x += dir * Math.min(Math.abs(to - this.x), 190 * S * dt);
         this.pose = WALK[Math.floor(this.animT * 18) % 4];
         this.y = Math.abs(Math.sin(this.animT * 18 * Math.PI * 0.5)) * 4 * S;
@@ -1883,6 +1906,29 @@ export class PetSim {
         if (Math.abs(to - this.x) < 1) {
           this.y = 0;
           this.arrive();
+        } else if (this.kitten && Math.abs(to - this.x) > 60 * S && Math.random() < dt * (this.mode === 'run' ? 0.12 : 0.02)) this.trip();
+        break;
+      }
+      case 'trip': {
+        // paws tangle, nose in the floor, a little roll, then up again as if nothing happened
+        const k = this.t / this.dur;
+        if (k < 0.3) {
+          this.pose = 'crouch';
+          this.x += this.facing * (1 - k / 0.3) * 60 * S * dt;
+          this.rot = this.facing * 0.5 * (k / 0.3);
+        } else if (k < 0.6) {
+          this.pose = 'belly';
+          this.rot = this.facing * 0.5 * (1 - (k - 0.3) / 0.3);
+        } else {
+          this.pose = 'sit';
+          this.rot = Math.sin(this.t * 22) * 0.06 * (1 - k);
+        }
+        if (k >= 1) {
+          this.rot = 0;
+          const r = this.tripResume;
+          this.tripResume = null;
+          if (r && Math.random() < 0.7) this.walkTo(r.toX, r.then ?? null, r.run);
+          else this.set(Math.random() < 0.5 ? 'groom' : 'sit', rnd(1.2, 2.5)); // nobody saw that
         }
         break;
       }

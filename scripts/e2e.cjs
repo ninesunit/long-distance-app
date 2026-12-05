@@ -137,6 +137,7 @@ async function launch(profile) {
         // off to the right, clear of the hub windows (a covered top edge is rightly no ledge)
         const w = new BrowserWindow({ x: a.x + a.width - 292, y: a.y + 240, width: 280, height: 300, title: 'e2e probe', show: true });
         w.loadURL('data:text/html,<title>e2e probe</title>');
+        w.setAlwaysOnTop(true); // above whatever the developer has open
         w.moveTop();
         globalThis.__e2eProbe = w;
       });
@@ -407,6 +408,22 @@ async function launch(profile) {
     await wait(400);
     const teen = await leader.evaluate(() => ({ g: window.__ldEngine.growth, w: window.__ldEngine.catBox.w }));
     ok('a kitten grows with meals and gets bigger', kitten.g < 0.1 && teen.g > 0.4 && teen.w > kitten.w, `growth ${kitten.g.toFixed(2)} -> ${teen.g.toFixed(2)}, ${kitten.w.toFixed(0)}px -> ${teen.w.toFixed(0)}px`);
+    // a kitten trips over its own paws while running, then gets up and carries on
+    const tripped = await leader.evaluate(async () => {
+      const e = window.__ldEngine;
+      const sim = e.sim;
+      sim['walkTo'](sim.x > e.W / 2 ? e.W * 0.2 : e.W * 0.8, null, true);
+      sim['trip']();
+      const during = sim.mode;
+      await new Promise((r) => setTimeout(r, 1600));
+      return { during, after: sim.mode, rot: sim.rot };
+    });
+    ok('a kitten can trip while running and gets back up', tripped.during === 'trip' && tripped.after !== 'trip' && Math.abs(tripped.rot) < 0.01, `${tripped.during} -> ${tripped.after}`);
+    // the diary noted the first bowl meal and growing up, on both computers
+    const diaryHub = leaderHub === hubA ? hubB : hubA;
+    let diary = [];
+    await until(async () => (diary = await diaryHub.evaluate(async () => (await window.ld.list('moments')).filter((r) => !r.deleted).map((r) => r.id))).some((id) => id.startsWith('grew:teen')), 8000, 'diary').catch(() => {});
+    ok('the diary remembers the first bowl meal and growing up, on both computers', diary.includes('first:bowl') && diary.some((id) => id.startsWith('grew:teen')), diary.join(', '));
     // back to grown up for the rest of the run
     await leader.evaluate(() => window.__ldEngine['grow'](60));
 
@@ -425,16 +442,44 @@ async function launch(profile) {
     await until(async () => (await ovA.evaluate(() => window.__ldEngine['knocks'].length)) > 0, 4000, 'knock').catch(() => {});
     ok('a knock thumps on the partner screen', (await ovA.evaluate(() => window.__ldEngine['knocks'].length)) > 0);
 
-    // the scare goes to the partner only, covers the screen and swallows the mouse
-    await ovB.evaluate(() => window.__ldEngine.sendScare());
-    await until(async () => (await ovA.evaluate(() => window.__ldEngine['scareT'])) >= 0, 4000, 'scare').catch(() => {});
-    const scareA = await ovA.evaluate(() => ({ t: window.__ldEngine['scareT'], hit: window.__ldEngine.pointerMove(5, 5) }));
-    const scareB = await ovB.evaluate(() => window.__ldEngine['scareT']);
-    await wait(250);
-    await ovA.screenshot({ path: path.join(shots, 'scare.png') }).catch(() => {});
-    await until(async () => (await ovA.evaluate(() => window.__ldEngine['scareT'])) < 0, 6000, 'scare over').catch(() => {});
-    const overA = await ovA.evaluate(() => window.__ldEngine['scareT']);
-    ok('the scare shows only on the partner screen, blocks the mouse, then goes away', scareA.t >= 0 && scareA.hit && scareB < 0 && overA < 0, `A ${scareA.t.toFixed(2)} B ${scareB}`);
+    // resting the cursor on the shared edge on both computers: the hands meet
+    {
+      const put = (ov, right) => ov.evaluate((right) => { const e = window.__ldEngine; e.pointerMove(right ? e.W - 1 : 0, e.H * 0.45); }, right);
+      for (let i = 0; i < 12; i++) {
+        await put(ovA, true);
+        await put(ovB, false);
+        await wait(150);
+      }
+      const hands = { a: await ovA.evaluate(() => window.__ldEngine.holdingHands), b: await ovB.evaluate(() => window.__ldEngine.holdingHands) };
+      const pa = await ovB.evaluate(() => window.__ldEngine.partnerHand?.side ?? null);
+      ok('both resting the cursor on the shared edge: they hold hands on both screens', hands.a && hands.b, `A ${hands.a} B ${hands.b} (B sees A's hand on the ${pa})`);
+      await ovA.screenshot({ path: path.join(shots, 'hands.png') }).catch(() => {});
+      for (const ov of [ovA, ovB]) await ov.evaluate(() => { const e = window.__ldEngine; e.pointerMove(e.W / 2, e.H / 2); });
+      await wait(400);
+      const apart = await ovA.evaluate(() => window.__ldEngine.holdingHands);
+      ok('moving away lets go', !apart);
+    }
+
+    // the scare plays on the screen where the cat is: from the other computer...
+    {
+      const [catOv, noCatOv] = (await vis(ovA)) ? [ovA, ovB] : [ovB, ovA];
+      const where = await noCatOv.evaluate(() => window.__ldEngine.sendScare());
+      await until(async () => (await catOv.evaluate(() => window.__ldEngine['scareT'])) >= 0, 4000, 'scare').catch(() => {});
+      const onCat = await catOv.evaluate(() => ({ t: window.__ldEngine['scareT'], hit: window.__ldEngine.pointerMove(5, 5) }));
+      const onOther = await noCatOv.evaluate(() => window.__ldEngine['scareT']);
+      await wait(350);
+      await catOv.screenshot({ path: path.join(shots, 'scare.png') }).catch(() => {});
+      await until(async () => (await catOv.evaluate(() => window.__ldEngine['scareT'])) < 0, 6000, 'scare over').catch(() => {});
+      const over = await catOv.evaluate(() => window.__ldEngine['scareT']);
+      ok('the scare plays on the screen where the cat is, blocks the mouse, then goes away', where === 'there' && onCat.t >= 0 && onCat.hit && onOther < 0 && over < 0, `cat ${onCat.t.toFixed(2)} other ${onOther}`);
+      // ...and from the cat's own computer it plays right there
+      const here = await catOv.evaluate(() => window.__ldEngine.sendScare());
+      await wait(200);
+      const self = await catOv.evaluate(() => window.__ldEngine['scareT']);
+      const otherSelf = await noCatOv.evaluate(() => window.__ldEngine['scareT']);
+      ok('with the cat on your own screen, the scare plays on yours', here === 'here' && self >= 0 && otherSelf < 0, `${here} ${self.toFixed(2)}`);
+      await until(async () => (await catOv.evaluate(() => window.__ldEngine['scareT'])) < 0, 6000, 'scare over 2').catch(() => {});
+    }
 
     // a toy thrown at the edge goes over to the partner's screen
     await leaderHub.evaluate(() => window.ld.bus({ t: 'spawn-toy', kind: 'yarn' }));
