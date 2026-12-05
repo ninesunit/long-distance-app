@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ld } from '../lib/api';
 import { play } from '../lib/sfx';
 import { iconPath, toyPath } from '../lib/sprites';
+import { toolIcon } from './engine/care';
 import { ENVELOPE, FILE, PARCEL, trinketById, trinketUrl } from '../lib/trinkets';
 import { distanceKm, hourIn, hoursApart, timeIn, wxLabel } from '../lib/couple';
 import type { Gift, Note, Person, Rec } from '@shared/types';
@@ -315,16 +316,17 @@ export function DeskLetter(props: { rec: Rec<Note>; x: number; ground: number; f
 // Right-click on the cat: a little care menu
 // ---------------------------------------------------------------------------
 
-export type CatAction = 'pet' | 'feed' | 'water' | 'play' | 'brush' | 'trick' | 'nap' | 'send';
+export type CatAction = 'pet' | 'feed' | 'water' | 'play' | 'brush' | 'bath' | 'treat' | 'trick' | 'nap' | 'send';
 
 export function CatMenu(props: { x: number; y: number; catName: string; partnerName: string | null; onAction: (a: CatAction) => void; onClose: () => void }) {
   const items: { id: CatAction; label: string; src: string }[] = [
     { id: 'pet', label: 'Pet', src: iconPath('heart') },
-    { id: 'feed', label: 'Feed', src: toyPath('sushi') },
-    { id: 'water', label: 'Water', src: toyPath('milk') },
-    { id: 'play', label: 'Play', src: toyPath('yarn') },
-    { id: 'brush', label: 'Brush', src: iconPath('paw') },
-    { id: 'trick', label: 'Trick', src: iconPath('star') },
+    { id: 'feed', label: 'Food', src: toolIcon('food') },
+    { id: 'water', label: 'Water', src: toolIcon('water') },
+    { id: 'treat', label: 'Treat', src: toolIcon('treat') },
+    { id: 'play', label: 'Wand', src: toolIcon('wand') },
+    { id: 'brush', label: 'Brush', src: toolIcon('brush') },
+    { id: 'bath', label: 'Bath', src: toolIcon('sponge') },
     { id: 'nap', label: 'Nap', src: toyPath('pillow') },
   ];
   if (props.partnerName) items.push({ id: 'send', label: `To ${props.partnerName.split(' ')[0].slice(0, 9)}`, src: iconPath('hug') });
@@ -335,7 +337,7 @@ export function CatMenu(props: { x: number; y: number; catName: string; partnerN
   }, []);
   const w = 4 * 64 + 16;
   const left = Math.max(8, Math.min(innerWidth - w - 8, props.x - w / 2));
-  const top = Math.max(8, props.y - (items.length > 4 ? 176 : 112));
+  const top = Math.max(8, props.y - (Math.ceil(items.length / 4) * 64 + 48));
   return (
     <motion.div
       className="ov-catmenu"

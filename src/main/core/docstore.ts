@@ -48,7 +48,7 @@ function maxMerge(a: any, b: any): any {
 /** Fields that merge by their own rule instead of last-writer-wins. */
 function mergeField(col: string, k: string, a: any, b: any): { v: any } | null {
   if (col !== 'pet') return null;
-  if (k === 'xp' || k === 'xpBy' || k === 'habits') {
+  if (k === 'xp' || k === 'xpBy' || k === 'habits' || k === 'grow' || k === 'fedBy') {
     if (a === undefined) return { v: b };
     if (b === undefined) return { v: a };
     return { v: maxMerge(a, b) };

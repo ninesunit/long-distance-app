@@ -6,14 +6,15 @@
 // travels by walking off a screen edge and appearing on the partner's screen
 // from the other side. The store record couple/cat says where it is.
 
-import type { CatHome, MailKind, Condition, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
-import { applyLooks } from '../../lib/looks';
+import type { BowlsRec, CatHome, MailKind, Condition, Habits, LiveMsg, PetData, PetSnap, Rec, Toy, ToyKind } from '@shared/types';
+import { Care, type ToolKind } from './care';
 import { ENVELOPE, FILE, PARCEL, randomTrinket, trinketUrl, type Trinket } from '../../lib/trinkets';
 import { favouriteOf } from '../../lib/couple';
-import { ANCHORS, drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor } from '../../lib/sprites';
-import { currentNeeds, bump, level, petXp, DEFAULT_PET } from '../../lib/needs';
+import { drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor, type CatLook } from '../../lib/sprites';
+import { canvasSize } from '../../lib/catdraw';
+import { currentNeeds, bump, level, petXp, growthOf, GROW_PER_MEAL, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
-import { play } from '../../lib/sfx';
+import { play, scream } from '../../lib/sfx';
 import { PetSim, type ToyView, type LedgeView, type CursorView } from './sim';
 import { Particles } from './fx';
 
@@ -77,6 +78,12 @@ export interface EngineCallbacks {
   catHover: (info: { x: number; y: number; name: string } | null) => void;
   levelUp: (lvl: number) => void;
   /** The cat left for, or came back from, the partner's screen; or refused a call. */
+  /** The cat reached a new stage (teen, grown up). */
+  grewUp?: (stage: string) => void;
+  /** The jumpscare is on screen (block the mouse) or over. */
+  scare?: (on: boolean) => void;
+  /** A paper plane from the partner was opened. */
+  planeOpened?: (text: string) => void;
   catTravel?: (e: 'left' | 'arrived' | 'refused' | 'busy' | 'lost' | 'nocome' | 'flung' | 'flungIn' | 'wandered' | 'wanderIn', secs?: number) => void;
   toyThrown?: (kind: string) => void;
   /** The cat found a trinket and dropped it at x. */
@@ -126,6 +133,9 @@ export class OverlayEngine {
   private snap: PetSnap | null = null; // last frame's pose
   private view = { x: 300, y: 0 }; // rendered position
   pet: PetData = DEFAULT_PET;
+  readonly care: Care = OverlayEngine.makeCare(this);
+  /** Where its face is on screen (for treats). */
+  private faceAt = { x: 0, y: 0 };
   private petRecSeen = false;
   private needs = DEFAULT_PET.needs;
   private sleeping = false;
@@ -220,12 +230,14 @@ export class OverlayEngine {
     this.offCtx = this.off.getContext('2d')!;
     this.off.width = 96 * SUPER;
     this.off.height = 80 * SUPER;
-    this.nat.width = 96;
-    this.nat.height = 80;
+    this.nat.width = 128;
+    this.nat.height = 96;
     this.natCtx = this.nat.getContext('2d', { willReadFrequently: true })!;
     this.sim = new PetSim({
       width: () => this.W,
       scale: () => this.S,
+      size: () => 0.62 + 0.38 * this.growth,
+      partnerAway: () => !!this.partnerId && (!this.connected || this.partnerIdle.idle > 600),
       groundH: () => this.groundY,
       toys: () => this.toyViews(),
       // climbing can be off in settings; a cat you put up there still needs its window
@@ -234,6 +246,9 @@ export class OverlayEngine {
       userIdle: () => this.desk.idle + (Date.now() - this.desk.t) / 1000 * (this.desk.idle > 1 ? 1 : 0),
       laser: () => this.laserTarget(),
       needs: () => currentNeeds(this.needs, Date.now(), this.sleeping),
+      bowls: () => ({ food: { x: this.care.bowlPos('food'), level: this.care.bowls.food }, water: { x: this.care.bowlPos('water'), level: this.care.bowls.water } }),
+      eatBowl: (which, want) => this.care.eat(which, want),
+      grow: (meals) => this.grow(meals),
       musicOn: () => this.musicOn,
       sound: (id) => this.sound(id),
       consumeToy: (id) => {
@@ -425,6 +440,7 @@ export class OverlayEngine {
     this.lastPeekSend = now;
     // our right edge is their left edge
     const side = dir > 0 ? 'left' : 'right';
+    this.lastEdge = dir > 0 ? 'right' : 'left';
     const fy = Math.max(0, Math.min(1, (this.groundY - y) / Math.max(1, this.groundY)));
     if (kind === 'cat') sendLive({ t: 'cat-peek', by: this.me, on, side, y: fy });
     else sendLive({ t: 'toy-peek', by: this.me, on, side, y: fy, kind: toyKind });
@@ -461,7 +477,10 @@ export class OverlayEngine {
     const mine = this.pet.xpBy ?? {};
     const xpBy = { ...(rec.data.xpBy ?? {}) };
     for (const [k, v] of Object.entries(mine)) xpBy[k] = Math.max(xpBy[k] ?? 0, v);
-    this.pet = { ...rec.data, xpBy };
+    const grow = rec.data.grow != null || this.pet.grow != null ? { grow: Math.max(rec.data.grow ?? 0, this.pet.grow ?? 0) } : {};
+    const fedBy = { ...(rec.data.fedBy ?? {}) };
+    for (const [k, v] of Object.entries(this.pet.fedBy ?? {})) fedBy[k] = Math.max(fedBy[k] ?? 0, v);
+    this.pet = { ...rec.data, xpBy, ...grow, fedBy };
     if (!this.petRecSeen || rec.origin !== this.me || !this.hasCat) {
       // take the stored needs as truth (partner's write or first load)
       this.needs = currentNeeds(rec.data.needs, Date.now(), false);
@@ -574,6 +593,14 @@ export class OverlayEngine {
   // ---------------------------------------------------------------------------
 
   /** 0 = normal build, 1 = very chonky. */
+  get growth() {
+    return Math.max(0.04, growthOf(this.pet).growth);
+  }
+
+  get elder() {
+    return growthOf(this.pet).elder;
+  }
+
   get chonk() {
     return Math.max(0, Math.min(1, (this.cond.weight - 62) / 28));
   }
@@ -640,7 +667,7 @@ export class OverlayEngine {
     const drives = { play: Math.round(d.play), affection: Math.round(d.affection), curiosity: Math.round(d.curiosity) };
     const condition = { weight: Math.round(this.cond.weight * 10) / 10, dirt: Math.round(this.cond.dirt * 10) / 10 };
     this.decayBond();
-    ld.patch('pet', 'main', { needs, xpBy: this.pet.xpBy, drives, habits: this.habits, condition, bond: this.bond, bondAt: this.bondAt }, DEFAULT_PET);
+    ld.patch('pet', 'main', { ...(this.pet.grow != null ? { grow: this.pet.grow } : {}), ...(this.pet.fedBy ? { fedBy: this.pet.fedBy } : {}), needs, xpBy: this.pet.xpBy, drives, habits: this.habits, condition, bond: this.bond, bondAt: this.bondAt }, DEFAULT_PET);
   }
 
   private learn(kind: 'food' | 'throw' | 'pet', arg?: string) {
@@ -729,6 +756,8 @@ export class OverlayEngine {
   }
 
   private laserTarget(): { x: number; y: number } | null {
+    const w = this.care?.wandTarget();
+    if (w) return { x: w.x, y: Math.max(0, this.groundY - w.y) };
     const l = this.localLaser ?? (this.remoteLaser && performance.now() - this.remoteLaser.t < 900 ? this.remoteLaser : null);
     if (!l) return null;
     return { x: l.x, y: Math.max(0, this.groundY - l.y) };
@@ -781,6 +810,15 @@ export class OverlayEngine {
         break;
       case 'attn':
         this.partnerIdle = { idle: m.idle, at: Date.now() };
+        break;
+      case 'scare':
+        if (m.by !== this.me) this.scare();
+        break;
+      case 'plane':
+        if (m.by !== this.me) this.planeIn(m.text);
+        break;
+      case 'knock':
+        if (m.by !== this.me) this.knockIn(m.side, m.y);
         break;
       case 'cat-arrived':
         if (this.catHome && this.catHome.at === m.at) this.awaitArrive = 0;
@@ -1027,6 +1065,85 @@ export class OverlayEngine {
   partnerCame() {
     this.nudge('arrive');
     this.burst('heart', 8);
+    this.prints = { side: this.partnerEdge(), t: performance.now() };
+    this.wave = null;
+  }
+
+  /** The partner went away: a little wave from the shared edge. */
+  partnerLeft() {
+    this.wave = { side: this.partnerEdge(), t: performance.now() };
+  }
+
+  partnerSide() {
+    return this.partnerEdge();
+  }
+
+  /** The edge your partner's screen sits beyond: where the cat last went. */
+  private partnerEdge(): 'left' | 'right' {
+    return this.mailTrip?.side ?? (this.lastEdge || 'right');
+  }
+  lastEdge: 'left' | 'right' | '' = '';
+  private prints: { side: 'left' | 'right'; t: number } | null = null;
+  private wave: { side: 'left' | 'right'; t: number } | null = null;
+
+  /** Paw prints trotting in from your partner's side, fading as they go. */
+  private drawArrivals(ctx: CanvasRenderingContext2D) {
+    const now = performance.now();
+    const p = Math.max(2, Math.round(this.S));
+    if (this.prints) {
+      const age = (now - this.prints.t) / 1000;
+      if (age > 9) this.prints = null;
+      else {
+        const dir = this.prints.side === 'right' ? -1 : 1;
+        const x0 = this.prints.side === 'right' ? this.W : 0;
+        const gy = this.groundY;
+        const steps = 14;
+        for (let i = 0; i < steps; i++) {
+          const appear = i * 0.22;
+          if (age < appear) break;
+          const a = Math.max(0, Math.min(1, (age - appear) * 4) * (1 - (age - appear) / 5.5));
+          if (a <= 0) continue;
+          const x = x0 + dir * (40 + i * 26) * (this.S / 1.4) * 1.2;
+          const y = gy - 6 * p - (i % 2) * 5 * p;
+          ctx.globalAlpha = a * 0.7;
+          ctx.fillStyle = '#2a1438';
+          const px = Math.round(x);
+          const py = Math.round(y);
+          ctx.fillRect(px - p, py, 3 * p, 2 * p); // pad
+          ctx.fillRect(px - 2 * p, py - 2 * p, p, p); // toes
+          ctx.fillRect(px, py - 3 * p, p, p);
+          ctx.fillRect(px + 2 * p, py - 2 * p, p, p);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+    if (this.wave) {
+      const age = (now - this.wave.t) / 1000;
+      if (age > 4.2) this.wave = null;
+      else {
+        const a = Math.min(1, age * 3, (4.2 - age) * 2);
+        const right = this.wave.side === 'right';
+        const slide = Math.min(1, age * 2.5, (4.2 - age) * 2.5);
+        const hx = right ? this.W - slide * 14 * p : slide * 14 * p;
+        const hy = this.groundY - 40 * p;
+        const rot = Math.sin(age * 9) * 0.45;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.translate(Math.round(hx), Math.round(hy));
+        ctx.rotate(right ? -0.35 + rot : 0.35 - rot);
+        // a pixel paw-hand: arm, palm, fingers
+        const HAND = ['.o.o.o.', 'ofofofo', 'offffo.', 'offffo.', '.offo..', '.offo..', '.offo..'];
+        const pal: Record<string, string> = { o: '#2a1438', f: '#fff3e6' };
+        for (let r = 0; r < HAND.length; r++)
+          for (let c = 0; c < HAND[r].length; c++) {
+            const k = HAND[r][c];
+            if (k === '.') continue;
+            ctx.fillStyle = pal[k];
+            ctx.fillRect((c - 3) * p, (r - 2) * p, p, p);
+          }
+        ctx.restore();
+      }
+    }
   }
 
   private get dockX() {
@@ -1130,7 +1247,11 @@ export class OverlayEngine {
 
   /** Returns true if the overlay should capture the mouse at this point. */
   pointerMove(x: number, y: number): boolean {
+    if (this.scareT >= 0) return true; // the scare swallows the mouse
+    if (this.planeAt(x, y)) return true;
     this.trackCursor(x, y);
+    this.care.pointerMove(x, y);
+    if (this.care.capturing) return true;
     if (this.drag) {
       const d = this.drag;
       const now = performance.now();
@@ -1175,11 +1296,18 @@ export class OverlayEngine {
     }
     const overCat = this.hitCat(x, y);
     if (overCat) this.trackStroke(x, y);
+    // rolled over: a rub is lovely... or a trap
+    if (overCat && this.sim.mode === 'belly' && (this.cursor?.speed ?? 0) > 60 && performance.now() - this.lastRub > 450) {
+      this.lastRub = performance.now();
+      const r = this.sim.rubBelly();
+      if (r === 'purr') this.fx.emit('heart', x, y - 10 * this.S, 1, { spread: 0.6 });
+      if (r === 'grab') this.fx.emit('sparkle', x, y, 6, { spread: 1.2 });
+    }
     if (overCat !== this.hoverCat) {
       this.hoverCat = overCat;
       this.cb.catHover(overCat ? { x: this.view.x, y: this.catBox.y, name: this.pet.name } : null);
     }
-    return overCat || !!this.hitToy(x, y) || this.hitSign(x, y);
+    return overCat || !!this.hitToy(x, y) || this.hitSign(x, y) || !!this.care.overBowl(x, y);
   }
 
   /** Slow back-and-forth over the head is a stroke; it makes the cat purr. */
@@ -1236,6 +1364,15 @@ export class OverlayEngine {
   }
 
   pointerDown(x: number, y: number, button: number) {
+    if (this.care.pointerDown(x, y, button)) return;
+    const pl = this.planeAt(x, y);
+    if (pl) {
+      pl.open = true;
+      play('paper');
+      this.fx.emit('sparkle', pl.x, pl.y, 8);
+      this.cb.planeOpened?.(pl.text);
+      return;
+    }
     if (button === 2) {
       if (this.hitCat(x, y)) {
         this.cb.catMenu?.({ x: this.view.x, y: this.catBox.y });
@@ -1266,6 +1403,9 @@ export class OverlayEngine {
   }
 
   pointerUp(x: number, y: number) {
+    const wasCare = this.care.capturing;
+    this.care.pointerUp();
+    if (wasCare && !this.drag) return;
     const d = this.drag;
     this.drag = null;
     if (!d) return;
@@ -1353,6 +1493,7 @@ export class OverlayEngine {
     this.raf = requestAnimationFrame(this.tick);
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
+    this.voiceLevel *= Math.exp(-dt * 9);
     // A partner who vanished mid-hug must not leave it stuck.
     if (!this.connected) this.partnerHold = false;
 
@@ -1423,6 +1564,7 @@ export class OverlayEngine {
       this.sim.leave(undefined, true);
     }
 
+    this.care.update(dt);
     let s: PetSnap = this.snap ?? this.sim.update(0);
     if (this.catVisible) {
       s = this.sim.update(dt);
@@ -1586,6 +1728,7 @@ export class OverlayEngine {
 
     // toys (behind the cat)
     const boxId = s.fx?.startsWith('box:') ? s.fx.slice(4) : '';
+    this.care.drawBowls(ctx, t);
     for (const toy of this.toys.values()) {
       this.drawToy(toy, t);
     }
@@ -1594,15 +1737,15 @@ export class OverlayEngine {
     if (this.anchorHint && this.drag?.kind === 'cat') this.drawAnchorHint(this.anchorHint, t);
 
     // cat
-    const pose = s.pose;
-    const base = pose.split('_')[0];
-    const a = this.catVisible ? ANCHORS[base] : undefined;
-    if (!a) this.catBox = { x: -999, y: -999, w: 0, h: 0 };
-    if (a) {
+    let pose = s.pose;
+    if (s.mode === 'zoomies' || s.mode === 'run') pose = pose.replace(/^walk\d?/, 'run');
+    this.advanceWalk(pose, dt);
+    if (!this.catVisible) this.catBox = { x: -999, y: -999, w: 0, h: 0 };
+    if (this.catVisible) {
       const nc = this.natCtx;
       nc.setTransform(1, 0, 0, 1, 0, 0);
       nc.clearRect(0, 0, this.nat.width, this.nat.height);
-      drawCat(nc, pose, this.worn(), (c, an) => this.microAnimate(c, an, pose, s, t), this.pet.breed);
+      const a = drawCat(nc, pose, this.worn(), this.pet.breed, this.catLook(pose, s, t));
       this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
       this.offCtx.imageSmoothingEnabled = false;
@@ -1613,14 +1756,12 @@ export class OverlayEngine {
       ctx.save();
       const onWall = Math.abs(s.rot) > 1;
       // breathing while it sits about
-      const calm = ['idle', 'sit', 'beg', 'wait', 'peek', 'edgepeek', 'greet', 'groom'].includes(s.mode ?? '');
-      const breath = calm ? Math.sin(t * 2.6) : 0;
-      const ch = this.chonk;
-      const bsx = s.sx * (1 - 0.006 * breath) * (1 + 0.17 * ch);
-      const bsy = s.sy * (1 + 0.014 * breath) * (1 - 0.03 * ch);
+      // (breathing and body weight are drawn by the renderer itself)
+      const bsx = s.sx;
+      const bsy = s.sy;
       // soft shadow on the ground
       const surf = onWall ? -999 : this.surfaceUnder(cx, this.view.y);
-      const shadowW = a.w * S * 0.36 * Math.max(0.4, 1 - (this.view.y - surf) / (200 * S));
+      const shadowW = (a.box.x1 - a.box.x0) * S * 0.4 * Math.max(0.4, 1 - (this.view.y - surf) / (200 * S));
       if (!onWall) {
         ctx.fillStyle = 'rgba(42, 20, 56, 0.16)';
         ctx.beginPath();
@@ -1651,13 +1792,17 @@ export class OverlayEngine {
       ctx.imageSmoothingEnabled = false;
       ctx.restore();
       if (s.mode !== 'held' && !onWall) this.drawCarry(a, cx, gy, footY, !!s.flip, bsx, bsy);
-      const w = a.w * S * s.sx;
-      const h = a.h * S * s.sy;
+      this.faceAt = { x: cx + (a.face[0] - a.w / 2) * S * (s.flip ? -1 : 1), y: gy - (footY - a.face[1]) * S };
+      // clicks land on the cat itself, not its whole canvas
+      const fl = s.flip ? -1 : 1;
+      const bxa = (a.box.x0 - a.w / 2) * fl, bxb = (a.box.x1 - a.w / 2) * fl;
+      const w = (a.box.x1 - a.box.x0) * S * s.sx + 6 * S;
+      const h = (footY - a.box.y0) * S * s.sy + 3 * S;
       if (onWall) {
         // climbing the bezel: the body lies along the wall, back to the screen
         const into = s.rot < 0 ? -1 : 1;
         this.catBox = { x: into < 0 ? cx - h : cx, y: gy - w / 2, w: h, h: w };
-      } else this.catBox = { x: cx - w / 2, y: gy - h, w, h };
+      } else this.catBox = { x: cx + Math.min(bxa, bxb) * S * s.sx - 3 * S, y: gy - h, w, h };
       if (boxId) {
         const box = this.toys.get(boxId);
         const front = img(toyPath('box_front'));
@@ -1696,95 +1841,425 @@ export class OverlayEngine {
       if (Math.random() < dt * 5) this.burst('heart', 1);
     } else this.togetherT = 0;
 
+    if (this.prints || this.wave) this.drawArrivals(ctx);
+    if (this.planes.length) this.drawPlanes(ctx, dt);
+    if (this.knocks.length) this.drawKnocks(ctx);
+    this.care.drawOnCat(ctx);
+    this.care.drawBits(ctx);
     this.fx.draw(ctx, S / 2);
     this.drawLaser(ctx, t);
+    this.care.drawTool(ctx, t);
+    if (this.scareT >= 0) this.drawScare(ctx, dt);
+  }
+
+  // ---- paper planes and knocks ---------------------------------------------
+
+  private planes: { text: string; x0: number; y0: number; x1: number; y1: number; u: number; secs: number; out: boolean; open: boolean; x: number; y: number; rot: number; dir: number; rest: number }[] = [];
+  private knocks: { side: 'left' | 'right'; y: number; t: number }[] = [];
+
+  /** A note folded into a plane, gliding in from the partner's side. */
+  planeIn(text: string) {
+    const side = this.partnerEdge();
+    const dir = side === 'right' ? -1 : 1;
+    const x0 = side === 'right' ? this.W + 30 : -30;
+    this.planes.push({ text, x0, y0: this.H * rnd(0.18, 0.32), x1: this.W * rnd(0.3, 0.7), y1: this.groundY - 6 * this.S, u: 0, secs: rnd(3, 3.6), out: false, open: false, x: x0, y: 0, rot: 0, dir, rest: 0 });
+    play('whoosh');
+  }
+
+  /** Our own plane leaving towards the partner. */
+  planeOut() {
+    const side = this.partnerEdge();
+    const dir = side === 'right' ? 1 : -1;
+    const x0 = this.dockX;
+    this.planes.push({ text: '', x0, y0: this.groundY - 50 * this.S, x1: side === 'right' ? this.W + 60 : -60, y1: this.H * 0.2, u: 0, secs: 1.7, out: true, open: false, x: x0, y: 0, rot: 0, dir, rest: 0 });
+  }
+
+  private planeAt(x: number, y: number) {
+    const r = 18 * this.S;
+    return this.planes.find((p) => !p.out && !p.open && p.u >= 1 && Math.abs(p.x - x) < r && Math.abs(p.y - 4 * this.S - y) < r) ?? null;
+  }
+
+  private drawPlanes(ctx: CanvasRenderingContext2D, dt: number) {
+    const px = Math.max(3, Math.round(this.S * 1.8));
+    const PLANE = ['oo..............', 'owoo............', 'owwwoo..........', 'owwwwwoo........', 'owwwwwwwoooo....', 'osswwwwwwwwwoo..', '.osssssoooooo...', '..oooo..........'];
+    const pal: Record<string, string> = { o: '#2a1438', w: '#fffaf0', s: '#d9cfe6' };
+    for (const p of this.planes) {
+      if (p.u < 1) p.u = Math.min(1, p.u + dt / p.secs);
+      else p.rest += dt;
+      const u = p.u;
+      const e = 1 - Math.pow(1 - u, 2.2);
+      p.x = p.x0 + (p.x1 - p.x0) * e;
+      const wob = Math.sin(u * 11) * (p.out ? 14 : 26) * (1 - u);
+      p.y = p.y0 + (p.y1 - p.y0) * (p.out ? u : Math.pow(u, 1.5)) + wob;
+      p.rot = u < 1 ? Math.cos(u * 11) * 0.28 * (1 - u) + (p.out ? -0.25 : 0.12) : 0;
+      // unopened for a long time: it lifts off and glides away again
+      if (!p.out && p.rest > 120 && !p.open) {
+        p.out = true;
+        p.x0 = p.x;
+        p.y0 = p.y;
+        p.x1 = p.dir < 0 ? this.W + 60 : -60;
+        p.y1 = this.H * 0.2;
+        p.u = 0;
+        p.secs = 2;
+        p.dir = -p.dir;
+      }
+      ctx.save();
+      ctx.translate(Math.round(p.x), Math.round(p.y));
+      ctx.rotate(p.rot * (p.dir < 0 ? -1 : 1));
+      if (p.dir < 0) ctx.scale(-1, 1);
+      const bob = !p.out && u >= 1 ? 0 : 0;
+      for (let r = 0; r < PLANE.length; r++)
+        for (let c = 0; c < PLANE[r].length; c++) {
+          const k = PLANE[r][c];
+          if (k === '.') continue;
+          ctx.fillStyle = pal[k];
+          ctx.fillRect((c - 8) * px, (r - 7) * px + bob, px, px);
+        }
+      ctx.restore();
+      // landed and waiting: a gentle sparkle so it gets noticed
+      if (!p.out && u >= 1 && !p.open && Math.random() < dt * 0.8) this.fx.emit('sparkle', p.x, p.y - 8 * this.S, 1);
+    }
+    this.planes = this.planes.filter((p) => !p.open && !(p.out && p.u >= 1));
+  }
+
+  /** Knock on the shared edge: it thumps on their side too. */
+  knockHere(side: 'left' | 'right', y: number) {
+    if (!this.connected || !this.partnerId) return;
+    const fy = Math.max(0, Math.min(1, y / this.H));
+    sendLive({ t: 'knock', by: this.me, side: side === 'right' ? 'left' : 'right', y: fy });
+    this.knocks.push({ side, y, t: performance.now() });
+    play('thud');
+  }
+
+  knockIn(side: 'left' | 'right', fy: number) {
+    this.knocks.push({ side, y: fy * this.H, t: performance.now() });
+    play('thud');
+    setTimeout(() => play('thud'), 160);
+    // the cat looks over
+    if (this.hasCat && this.catVisible && !this.sim.gone) this.sim.sniff(side === 'right' ? this.W : 0);
+  }
+
+  private drawKnocks(ctx: CanvasRenderingContext2D) {
+    const now = performance.now();
+    this.knocks = this.knocks.filter((k) => now - k.t < 700);
+    ctx.save();
+    for (const k of this.knocks) {
+      const a = (now - k.t) / 700;
+      const x = k.side === 'right' ? this.W : 0;
+      ctx.globalAlpha = (1 - a) * 0.8;
+      ctx.strokeStyle = '#2a1438';
+      ctx.lineWidth = Math.max(2, Math.round(this.S));
+      for (let i = 0; i < 2; i++) {
+        const r = (10 + a * 46 + i * 14) * this.S * 0.6;
+        ctx.beginPath();
+        ctx.arc(x, k.y, r, k.side === 'right' ? Math.PI * 0.6 : -Math.PI * 0.4, k.side === 'right' ? Math.PI * 1.4 : Math.PI * 0.4);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---- the jumpscare ------------------------------------------------------
+
+  private scareT = -1;
+  private scareImg: { face: HTMLCanvasElement; red: HTMLCanvasElement; cyan: HTMLCanvasElement; cx: number; cy: number; size: number } | null = null;
+  private static SCARE_SECS = 2.6;
+
+  /** Send the scare to the partner's screen. */
+  sendScare(): boolean {
+    if (!this.connected || !this.partnerId) return false;
+    sendLive({ t: 'scare', by: this.me });
+    return true;
+  }
+
+  /** The cat's face fills the whole screen with a horrible meow. */
+  scare() {
+    const c = document.createElement('canvas');
+    const cs = canvasSize(1, 0);
+    c.width = cs.w;
+    c.height = cs.h;
+    const x = c.getContext('2d')!;
+    const a = drawCat(x, 'sit', null, this.pet.breed, { growth: 1, eyes: 'wide', mouth: 0, puff: 1, earDroop: 0, faceTurn: 0, gazeX: 0, gazeY: 0, time: 0 });
+    // make it horrible: darker, redder fur, hollow eyes and a gaping mouth
+    x.globalCompositeOperation = 'source-atop';
+    x.fillStyle = 'rgba(60,0,16,0.55)';
+    x.fillRect(0, 0, c.width, c.height);
+    x.globalCompositeOperation = 'source-over';
+    const g = Math.max(4, a.eyeGap);
+    const dot = (px: number, py: number, w: number, h: number, col: string) => {
+      x.fillStyle = col;
+      x.fillRect(Math.round(px), Math.round(py), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+    };
+    for (const e of a.eyes) {
+      const ew = Math.max(4, Math.round(g * 0.62));
+      const eh = Math.max(4, Math.round(g * 0.66));
+      dot(e.x - ew / 2 - 1, e.y - eh / 2, ew + 2, eh, '#000');
+      dot(e.x - ew / 2, e.y - eh / 2 - 1, ew, eh + 2, '#000');
+      dot(e.x - 1, e.y - 1, 2, 2, '#ff1a2a');
+      dot(e.x - 1, e.y - 1, 1, 1, '#ffd0d0');
+    }
+    const mx = a.face[0];
+    const my = a.face[1] + g * 0.55;
+    const mw = Math.max(4, Math.round(g * 0.95));
+    const mh = Math.max(4, Math.round(g * 0.8));
+    dot(mx - mw / 2, my, mw, mh, '#000');
+    dot(mx - mw / 2 + 1, my - 1, mw - 2, mh + 2, '#000');
+    dot(mx - mw / 2 + 1, my + mh - 2, mw - 2, 2, '#9a0f22'); // tongue
+    for (const sx of [-1, 1]) {
+      const fx = mx + sx * (mw / 2 - 2) - (sx > 0 ? 1 : 0);
+      dot(fx, my, 1, Math.max(2, Math.round(mh * 0.45)), '#fff');
+      dot(fx - (sx > 0 ? 0 : -1) * 0, my, 2, 1, '#fff');
+    }
+    const tint = (col: string) => {
+      const t = document.createElement('canvas');
+      t.width = c.width;
+      t.height = c.height;
+      const tx = t.getContext('2d')!;
+      tx.drawImage(c, 0, 0);
+      tx.globalCompositeOperation = 'source-in';
+      tx.fillStyle = col;
+      tx.fillRect(0, 0, t.width, t.height);
+      return t;
+    };
+    const size = Math.max(10, a.earGap * 3.1);
+    this.scareImg = { face: c, red: tint('#ff2040'), cyan: tint('#20e0ff'), cx: a.face[0], cy: a.face[1] + g * 0.35, size };
+    this.scareT = 0;
+    this.cb.scare?.(true);
+    scream().catch(() => {});
+  }
+
+  private drawScare(ctx: CanvasRenderingContext2D, dt: number) {
+    const im = this.scareImg;
+    const T = OverlayEngine.SCARE_SECS;
+    this.scareT += dt;
+    const t = this.scareT;
+    if (!im || t > T) {
+      this.scareT = -1;
+      this.scareImg = null;
+      this.cb.scare?.(false);
+      return;
+    }
+    const W = this.W;
+    const H = this.H;
+    const fade = t > T - 0.35 ? (T - t) / 0.35 : 1;
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    // a punch in, then a slow creep closer
+    const punch = t < 0.14 ? 1.5 - (t / 0.14) * 0.5 : 1 + (t - 0.14) * 0.06;
+    const k = (Math.max(W, H) / im.size) * punch;
+    const shake = (t < 1.6 ? 46 : 14) * (1 - Math.min(1, t / T) * 0.6);
+    const sx = (Math.random() * 2 - 1) * shake;
+    const sy = (Math.random() * 2 - 1) * shake;
+    const dx = W / 2 - im.cx * k + sx;
+    const dy = H / 2 - im.cy * k + sy;
+    const dw = im.face.width * k;
+    const dh = im.face.height * k;
+    ctx.imageSmoothingEnabled = false;
+    // colour split: tinted ghosts behind, so only the edges fringe
+    const split = 8 + Math.random() * 22;
+    ctx.globalAlpha = 0.8 * fade;
+    ctx.drawImage(im.red, dx - split, dy, dw, dh);
+    ctx.drawImage(im.cyan, dx + split, dy + split * 0.3, dw, dh);
+    ctx.globalAlpha = fade;
+    ctx.drawImage(im.face, dx, dy, dw, dh);
+    // glitch slices torn sideways
+    const slices = 2 + Math.floor(Math.random() * 6);
+    for (let i = 0; i < slices; i++) {
+      const y = Math.random() * H;
+      const h = 6 + Math.random() * 60;
+      const off = (Math.random() * 2 - 1) * 120;
+      ctx.drawImage(ctx.canvas, 0, y * (ctx.canvas.height / H), ctx.canvas.width, h * (ctx.canvas.height / H), off, y, W, h);
+    }
+    // scanlines
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 2);
+    // flashes: white at the start, then red and black flickers
+    if (t < 0.09) {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, W, H);
+    } else if (Math.random() < 0.12) {
+      ctx.fillStyle = Math.random() < 0.6 ? 'rgba(255,20,40,0.35)' : 'rgba(0,0,0,0.7)';
+      ctx.fillRect(0, 0, W, H);
+    }
+    ctx.restore();
+  }
+
+  // ---- care ---------------------------------------------------------------
+
+  setTool(k: ToolKind | null) {
+    this.care.setTool(this.care.tool === k ? null : k);
+  }
+
+  setBowls(rec: Rec<BowlsRec> | undefined) {
+    this.care.setBowls(rec && !rec.deleted ? rec.data : undefined);
+  }
+
+  /** A proper meal: it grows a little (kittens), and we note who fed it. */
+  private grow(meals: number) {
+    const by = { ...(this.pet.fedBy ?? {}) };
+    const who = this.care.bowls.by || this.me || 'solo';
+    by[who] = Math.round(((by[who] ?? 0) + meals) * 100) / 100;
+    const next: PetData = { ...this.pet, fedBy: by };
+    if (next.grow != null || next.growBase != null) {
+      const before = growthOf(next).stage;
+      next.grow = Math.round(((next.grow ?? 0) + meals * GROW_PER_MEAL) * 10000) / 10000;
+      const after = growthOf(next).stage;
+      if (after !== before) this.cb.grewUp?.(after);
+    }
+    this.pet = next;
+    this.dirtyNeeds++;
+  }
+
+  private lastRub = 0;
+  private careReact(what: string, arg?: number) {
+    const sim = this.sim;
+    switch (what) {
+      case 'soap':
+        return sim.soap();
+      case 'shower':
+        return sim.shower();
+      case 'brush':
+        return sim.brushed();
+      case 'enough':
+        return sim.enough();
+      case 'treat':
+        this.meowUntil = performance.now() + 900;
+        return sim.takeTreat();
+      case 'sniff':
+        return sim.sniff(this.cursor?.x ?? sim.x);
+      case 'no-treat':
+        return sim.refuseTreat();
+      case 'see-bowl': {
+        if (!this.hasCat || !this.catVisible || BUSY.includes(sim.mode)) return;
+        const n = currentNeeds(this.needs, Date.now(), this.sleeping);
+        const which = arg === 1 ? 'water' : 'food';
+        if ((which === 'food' ? n.fullness : n.thirst) < 85 && !['eat', 'drink'].includes(sim.mode)) {
+          this.sound(which === 'food' ? 'meow-happy' : 'chirp');
+          sim.goBowl(which);
+        }
+        return;
+      }
+    }
+  }
+
+  private static makeCare(eng: OverlayEngine): Care {
+    return new Care({
+    get S() {
+      return eng.S;
+    },
+    get W() {
+      return eng.W;
+    },
+    get groundY() {
+      return eng.groundY;
+    },
+    get me() {
+      return eng.me || 'solo';
+    },
+    catBox: () => eng.catBox,
+    catFace: () => (eng.catVisible ? eng.faceAt : null),
+    catHere: () => eng.hasCat && eng.catVisible && !eng.sim.gone,
+    catMode: () => eng.sim.mode,
+    catDo: (what, arg) => eng.careReact(what, arg),
+    feed: (d, xp) => eng.feed(d, xp),
+    sound: (id, gap) => play(id as any, gap ?? 40),
+    sparkle: (x, y, n) => eng.fx.emit('sparkle', x, y, n, { spread: 1.5 }),
+    hearts: (x, y, n) => eng.fx.emit('heart', x, y, n, { spread: 0.8 }),
+    saveBowls: (p) => ld.patch('couple', 'bowls', p, { food: 40, water: 50, at: 0 } satisfies BowlsRec),
+    washed: () => {
+      eng.cond.dirt = 0;
+      eng.credit(eng.me, 6);
+      eng.dirtyNeeds++;
+    },
+    brushed: () => {
+      eng.credit(eng.me, 3);
+      eng.dirtyNeeds++;
+    },
+  });
+  }
+
+  /** Kitten to elder, and how well fed: the same on every pose. */
+  private growLook(): CatLook {
+    return { growth: this.growth, elder: this.elder, chonk: this.chonk };
+  }
+
+  /** Which way along the walk cycle: feet stay planted as it moves. */
+  private walkPhase = 0;
+  private lastViewX = 0;
+  private advanceWalk(pose: string, dt: number) {
+    const dx = Math.abs(this.view.x - this.lastViewX);
+    this.lastViewX = this.view.x;
+    if (!/^(walk|run)/.test(pose)) return;
+    const s = 0.62 + 0.38 * this.growth;
+    const stride = (pose.startsWith('run') ? 7 : 4.6) * s * this.S;
+    // keep stepping even when pushed against something
+    this.walkPhase += dx > 0.01 ? (dx * Math.PI) / (2 * stride) : dt * 4;
   }
 
   /**
-   * Small life signs drawn straight into the sprite pixels: eyes that follow
-   * the cursor (or a butterfly), ear twitches, and a paw for grooming.
+   * Life signs: eyes that follow the cursor (or a butterfly), sleepy lids,
+   * droopy ears when it is sad, ear twitches, the mouth when it meows or
+   * talks with your voice. All are settings of the drawn cat.
    */
-  private microAnimate(c: CanvasRenderingContext2D, a: Anchor, pose: string, s: PetSnap, t: number) {
-    const S = this.S;
+  private catLook(pose: string, s: PetSnap, t: number): CatLook {
     const now = performance.now();
+    const look: CatLook = { ...this.growLook(), time: t, phase: this.walkPhase, dirt: this.cond.dirt };
     const flip = s.flip ? -1 : 1;
-    const plainEyes = !pose.includes('_') && a.eyes.length === 2;
-    const calm = ['idle', 'sit', 'beg', 'wait', 'peek', 'edgepeek', 'walk', 'greet', 'stalk', 'crouch', 'loaf', 'sleep', 'nap'].includes(s.mode ?? '');
     const onWall = Math.abs(s.rot) > 1;
-
-    // -- gaze --
-    if (plainEyes && !onWall) {
-      const headX = this.view.x + flip * ((a.face?.[0] ?? a.w / 2) - a.w / 2) * S;
-      const headY = this.groundY - this.view.y - (a.foot - (a.face?.[1] ?? a.h / 2)) * S;
+    const calm = ['idle', 'sit', 'beg', 'wait', 'peek', 'edgepeek', 'walk', 'greet', 'stalk', 'crouch', 'loaf'].includes(s.mode ?? '');
+    const plain = !pose.includes('_');
+    // gaze
+    if (plain && !onWall) {
+      const cs = canvasSize(this.growth, this.chonk);
+      const headX = this.view.x + flip * cs.w * 0.2 * this.S;
+      const headY = this.groundY - this.view.y - cs.h * 0.6 * this.S;
       let target: { x: number; y: number } | null = null;
-      for (const toy of this.toys.values()) {
-        if (toy.kind === 'butterfly' && Math.abs(toy.x - headX) < 520) target = { x: toy.x, y: this.toyY(toy) - 10 };
-      }
+      for (const toy of this.toys.values()) if (toy.kind === 'butterfly' && Math.abs(toy.x - headX) < 520) target = { x: toy.x, y: this.toyY(toy) - 10 };
       const c0 = this.cursor;
       if (!target && c0 && now - c0.t < 8000 && Math.hypot(c0.x - headX, c0.y - headY) < 1000) target = { x: c0.x, y: c0.y };
       if (target) {
         const vx = (target.x - headX) * flip;
         const vy = target.y - headY;
-        const dx = vx > 40 ? 1 : vx < -40 ? -1 : 0;
-        const dy = vy < -70 ? -1 : vy > 60 ? 1 : 0;
-        if (dx || dy) this.shiftEyes(c, a, dx, dy);
+        look.gazeX = vx > 40 ? 1 : vx < -40 ? -1 : 0;
+        look.gazeY = vy < -70 ? 1 : vy > 60 ? -1 : 0;
       }
     }
-
-    // -- how it is looked after shows: sleepy lids, droopy ears, a dusty coat --
     const n = currentNeeds(this.needs, Date.now(), this.sleeping);
-    const acc0 = accById(this.worn());
-    const hatOn0 = !!acc0 && (acc0.slot === 'hat' || acc0.slot === 'ear');
-    applyLooks(c, a, {
-      tired: plainEyes && n.energy < 22 && s.mode !== 'sleep',
-      droopy: (n.fullness < 25 || n.happiness < 25 || now < this.sim.sadUntil) && !hatOn0 && !onWall,
-      dirt: this.cond.dirt,
-    });
-
-    // -- ear twitch (not under a hat or bow) --
+    if (plain && n.energy < 22 && s.mode !== 'sleep') look.eyes = 'half';
+    if (s.mode === 'startle' || s.mode === 'fall') look.eyes = 'wide';
     const acc = accById(this.worn());
-    const hatOn = acc && (acc.slot === 'hat' || acc.slot === 'ear');
+    const hatOn = !!acc && (acc.slot === 'hat' || acc.slot === 'ear');
+    if (!hatOn && !onWall) {
+      if (n.fullness < 25 || n.happiness < 25 || now < this.sim.sadUntil) look.earDroop = 0.6;
+      if (s.fx === 'drip' || s.mode === 'wet' || s.mode === 'bath') look.earDroop = 1;
+    }
     if (now > this.earTwitch.next) {
-      if (calm && a.ears.length === 2 && !hatOn) this.earTwitch = { side: Math.random() < 0.5 ? 0 : 1, until: now + 170, next: now + rnd(3500, 9000) };
+      if (calm && !hatOn) this.earTwitch = { side: Math.random() < 0.5 ? 0 : 1, until: now + 170, next: now + rnd(3500, 9000) };
       else this.earTwitch.next = now + 2000;
     }
-    if (now < this.earTwitch.until && a.ears.length === 2 && !hatOn) {
-      const [ex, ey] = a.ears[this.earTwitch.side];
-      const dir = this.earTwitch.side === 0 ? -1 : 1;
-      const rx = ex - 4, ry = Math.max(0, ey - 1), rw = 9, rh = 7;
-      const piece = c.getImageData(rx, ry, rw, rh);
-      c.clearRect(rx, ry, rw, rh);
-      const tmp = this.earTmp ?? (this.earTmp = document.createElement('canvas'));
-      tmp.width = rw;
-      tmp.height = rh;
-      tmp.getContext('2d', { willReadFrequently: true })!.putImageData(piece, 0, 0);
-      c.drawImage(tmp, rx + dir, ry + 1);
+    if (now < this.earTwitch.until && !hatOn) look.earTwitch = this.earTwitch.side === 0 ? -1 : 1;
+    look.mouth = this.mouthOpen(now);
+    if (s.mode === 'shake') look.puff = 1;
+    if (s.mode === 'soap') {
+      look.eyes = 'closed';
+      look.earDroop = 0.85;
     }
-
-    // -- grooming paw --
-    if (s.mode === 'groom' && a.face) {
-      // a raised front paw, licked up and down in front of the mouth
-      const bob = Math.round(Math.sin(t * 9) * 1.5);
-      const px = Math.round(a.face[0] + 1);
-      const py = Math.round(a.face[1] + 4 + bob);
-      const PAW = ['.oooo.', 'offffo', 'offffo', 'opfpfo', '.oooo.'];
-      const col: Record<string, string> = { o: '#8f84a8', f: '#e9e3f2', p: '#ecb0c5' };
-      PAW.forEach((row, j) =>
-        [...row].forEach((ch, i) => {
-          if (ch === '.') return;
-          c.fillStyle = col[ch];
-          c.fillRect(px + i, py + j, 1, 1);
-        })
-      );
-      if (bob < 0) {
-        // the tongue at work
-        c.fillStyle = '#e8879f';
-        c.fillRect(px + 2, py - 1, 2, 1);
-      }
-    }
-    void S;
+    if (s.mode === 'grab') look.eyes = 'angry';
+    if (s.mode === 'belly' || s.mode === 'purr') look.eyes = 'happy';
+    if (s.mode === 'beg') look.eyes = 'wide';
+    return look;
   }
-  private earTmp: HTMLCanvasElement | null = null;
+
+  /** Mouth: a meow, or your partner's voice on the walkie. */
+  private meowUntil = 0;
+  voiceLevel = 0;
+  private mouthOpen(now: number): number {
+    if (now < this.meowUntil) return 0.4 + 0.6 * Math.abs(Math.sin((this.meowUntil - now) / 90));
+    return this.voiceLevel > 0.08 ? Math.min(1, this.voiceLevel * 1.6) : 0;
+  }
+
 
 
   /**
@@ -1868,6 +2343,7 @@ export class OverlayEngine {
 
   private drawMood(mood: string, x: number, y: number, t: number) {
     if (!mood || mood === 'zzz') return;
+    if (mood.startsWith('think:')) return this.drawThought(mood.slice(6), x, y, t);
     const ctx = this.ctx;
     const S = this.S / 2;
     const bob = Math.sin(t * 5) * 2;
@@ -1899,6 +2375,47 @@ export class OverlayEngine {
       ctx.textAlign = 'start';
       ctx.textBaseline = 'alphabetic';
     }
+  }
+
+  /** A soft thought cloud with a tiny picture: what the cat is dreaming about. */
+  private drawThought(what: string, x: number, y: number, t: number) {
+    const bm = THOUGHTS[what];
+    if (!bm) return;
+    const ctx = this.ctx;
+    const p = Math.max(2, Math.round(this.S)); // one art pixel
+    const bob = Math.round(Math.sin(t * 2.2) * p * 0.6);
+    const w = 15 * p;
+    const h = 12 * p;
+    const bx = Math.round(x - w / 2 + 4 * p);
+    const by = Math.round(y - h - 6 * p + bob);
+    // trailing puffs back down to the head
+    const puff = (cx: number, cy: number, r: number) => {
+      ctx.fillStyle = '#2a1438';
+      ctx.fillRect(cx - r - p, cy - r, 2 * r + 2 * p, 2 * r);
+      ctx.fillRect(cx - r, cy - r - p, 2 * r, 2 * r + 2 * p);
+      ctx.fillStyle = '#fffaf0';
+      ctx.fillRect(cx - r, cy - r, 2 * r, 2 * r);
+    };
+    puff(Math.round(x - p), Math.round(y - p + bob / 2), p);
+    puff(Math.round(x + 2 * p), Math.round(y - 4 * p + bob), Math.round(1.5 * p));
+    // the cloud: a rounded box with bumps
+    ctx.fillStyle = '#2a1438';
+    ctx.fillRect(bx - p, by + p, w + 2 * p, h - 2 * p);
+    ctx.fillRect(bx + p, by - p, w - 2 * p, h + 2 * p);
+    ctx.fillRect(bx, by, w, h);
+    ctx.fillStyle = '#fffaf0';
+    ctx.fillRect(bx, by + p, w, h - 2 * p);
+    ctx.fillRect(bx + p, by, w - 2 * p, h);
+    const rows = bm.px;
+    const ox = bx + Math.round((w - rows[0].length * p) / 2);
+    const oy = by + Math.round((h - rows.length * p) / 2);
+    for (let r = 0; r < rows.length; r++)
+      for (let c = 0; c < rows[r].length; c++) {
+        const k = rows[r][c];
+        if (k === '.') continue;
+        ctx.fillStyle = bm.pal[k];
+        ctx.fillRect(ox + c * p, oy + r * p, p, p);
+      }
   }
 
   /**
@@ -1973,13 +2490,10 @@ export class OverlayEngine {
       return;
     }
     if (this.hasCat && this.catVisible) return; // only one cat on screen
-    const pose = 'carry';
-    const a = ANCHORS[pose];
-    if (!a) return;
     const nc = this.natCtx;
     nc.setTransform(1, 0, 0, 1, 0, 0);
     nc.clearRect(0, 0, this.nat.width, this.nat.height);
-    drawCat(nc, Math.floor(t * 1.3) % 5 === 0 ? 'carry_blink' : 'carry_happy', this.worn(), undefined, this.pet.breed);
+    const a = drawCat(nc, Math.floor(t * 1.3) % 5 === 0 ? 'carry_blink' : 'carry_happy', this.worn(), this.pet.breed, { ...this.growLook(), time: t });
     this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
     this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
     this.offCtx.imageSmoothingEnabled = false;
@@ -2119,3 +2633,35 @@ function easeOutBack(x: number) {
   const c3 = c1 + 1;
   return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
 }
+
+/** Tiny pictures for thought bubbles (9 wide), one letter per palette colour. */
+const THOUGHTS: Record<string, { pal: Record<string, string>; px: string[] }> = {
+  food: {
+    pal: { o: '#2a1438', a: '#ffb98f', b: '#e88a5c', w: '#fff3e6' },
+    px: ['..aabaa..', '.abaabba.', 'oooooooo.', '.owwwwwo.', '..owwwo..', '...ooo...'].map((r) => r.padEnd(9, '.')),
+  },
+  water: {
+    pal: { o: '#2a1438', a: '#9fd2f5', w: '#ffffff' },
+    px: ['....o....', '...oao...', '..oaaao..', '.oawaaao.', '.oawaaao.', '.oaaaaao.', '..oaaao..', '...ooo...'],
+  },
+  sleep: {
+    pal: { o: '#2a1438', y: '#ffd97d' },
+    px: ['...yyy...', '..yyo....', '.yyo.....', '.yyo.....', '.yyo.....', '..yyo..o.', '...yyyy..'],
+  },
+  heart: {
+    pal: { o: '#2a1438', r: '#f27c9a', w: '#ffd3df' },
+    px: ['.oo...oo.', 'orwo.orro', 'orrrorrro', 'orrrrrrro', '.orrrrro.', '..orrro..', '...oro...', '....o....'],
+  },
+  yarn: {
+    pal: { o: '#2a1438', l: '#c9a2f0', d: '#9a6fd0' },
+    px: ['...ooo...', '..olddo..', '.oldlldo.', '.odlldlo.', '.olddllo.', '..olldo..', '...ooo.o.', '.......o.'],
+  },
+  fish: {
+    pal: { o: '#2a1438', b: '#8fb8de', w: '#e8f4ff' },
+    px: ['.........', '..ooo..o.', '.obbbo.oo', 'obowbbobo', 'obbbbbbo.', '.obbbo.oo', '..ooo..o.'],
+  },
+  fly: {
+    pal: { o: '#2a1438', p: '#ffb3c7', y: '#ffd97d' },
+    px: ['.oo...oo.', 'oppo.oppo', 'opppoppo.', '.oppypo..', '..oyyo...', '.oppoppo.', '.oo...oo.'],
+  },
+};

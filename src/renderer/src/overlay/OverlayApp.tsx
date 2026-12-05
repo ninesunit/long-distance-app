@@ -23,7 +23,7 @@ import { flagLabel, myTz, wxFeel } from '../lib/couple';
 import { todayKey } from '../lib/time';
 import { CatMenu, ClockBadge, DeskLetter, FoundGift, Parcel, type CatAction, type Found } from './CoupleBits';
 import type { MailItem } from './engine/overlay';
-import type { CatHome, CoupleInfo, DatePlan, FocusRec, GameRec, Gift, Note, PetData, Person, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
+import type { BowlsRec, CatHome, CoupleInfo, DatePlan, FocusRec, GameRec, Gift, Note, PetData, Person, Photo, PlayerState, Rec, Toy, LiveMsg } from '@shared/types';
 
 interface ToastItem {
   id: number;
@@ -82,6 +82,7 @@ export default function OverlayApp() {
   const { recs: toys } = useCollection<Toy>('toys');
   const player = useRecord<PlayerState>('couple', 'player');
   const catHome = useRecord<CatHome>('couple', 'cat');
+  const bowls = useRecord<BowlsRec>('couple', 'bowls');
   const meRec = useRecord<Person>('people', id?.deviceId ?? '_');
   const partnerRec = useRecord<Person>('people', id?.partnerId ?? '_');
   const focusRec = useRecord<FocusRec>('couple', 'focus');
@@ -91,6 +92,7 @@ export default function OverlayApp() {
   const { recs: notes } = useCollection<Note>('notes');
   const laserRef = useRef(false);
   const interactive = useRef(false);
+  const [scaring, setScaring] = useState(false);
   const partnerName = id?.partnerName || 'Your partner';
 
   const toast = (t: Omit<ToastItem, 'id'>) => {
@@ -109,6 +111,23 @@ export default function OverlayApp() {
         play('levelUp');
         e.fx.emit('confetti', e.catScreen.x, e.catScreen.top, 60, { spread: 3 });
         setTimeout(() => setLevelUp(null), 4200);
+      },
+      planeOpened: (text) => {
+        const name = getIdentity()?.partnerName || 'your partner';
+        toast({ title: `A paper plane from ${name}`, body: text, icon: 'letter' });
+      },
+      scare: (on) => {
+        setScaring(on);
+        interactive.current = on;
+        bus({ t: 'overlay-interactive', on });
+        document.body.style.cursor = on ? 'none' : '';
+      },
+      grewUp: (stage) => {
+        const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
+        play('levelUp');
+        e.fx.emit('confetti', e.catScreen.x, e.catScreen.top, 50, { spread: 3 });
+        const body = stage === 'teen' ? 'Gangly legs, big ears, endless energy.' : stage === 'adult' ? 'All grown up. You raised it well.' : 'A wise old cat now. Extra naps are earned.';
+        toast({ title: `${cat} is ${stage === 'adult' ? 'an adult' : stage === 'elder' ? 'an elder' : 'a teen'} now`, body, icon: 'cat', page: 'cat' });
       },
       catTravel: (ev, secs) => {
         const name = getIdentity()?.partnerName || 'your partner';
@@ -194,11 +213,14 @@ export default function OverlayApp() {
       if (!on) {
         downAt = Date.now();
         setPartnerHold(false);
+        if (greetTimer) clearTimeout(greetTimer);
+        // still gone after a few seconds (not just a blip): wave goodbye
+        greetTimer = window.setTimeout(() => e.partnerLeft(), 6000);
         return;
       }
+      if (greetTimer) clearTimeout(greetTimer);
       const wasAwayLong = !downAt || Date.now() - downAt > 20_000;
       if (!wasAwayLong) return;
-      if (greetTimer) clearTimeout(greetTimer);
       greetTimer = window.setTimeout(() => {
         e.partnerCame();
         play('wake');
@@ -232,6 +254,7 @@ export default function OverlayApp() {
   }, [prefs]);
   useEffect(() => engine.current?.setPet(pet), [pet]);
   useEffect(() => engine.current?.setCatHome(catHome), [catHome]);
+  useEffect(() => engine.current?.setBowls(bowls), [bowls]);
   useEffect(() => engine.current?.setToys(toys), [toys]);
   useEffect(() => {
     if (engine.current) engine.current.musicOn = !!player?.data.playing;
@@ -462,6 +485,25 @@ export default function OverlayApp() {
       return next;
     });
 
+  // The cat mouths along to your partner's voice on the walkie.
+  useEffect(
+    () =>
+      ld.onLiveBin((kind: string, bytes: Uint8Array) => {
+        const e = engine.current;
+        if (kind !== 'walkie-pcm' || !e) return;
+        const n = Math.floor(bytes.byteLength / 2);
+        const v = new DataView(bytes.buffer, bytes.byteOffset, n * 2);
+        let sum = 0;
+        for (let i = 0; i < n; i += 4) {
+          const x = v.getInt16(i * 2, true) / 32768;
+          sum += x * x;
+        }
+        const rms = Math.sqrt(sum / Math.max(1, n / 4));
+        e.voiceLevel = Math.max(e.voiceLevel, Math.min(1, rms * 5));
+      }),
+    []
+  );
+
   // The solo cat needs a pet record even before pairing.
   useEffect(() => {
     const t = setTimeout(() => {
@@ -534,6 +576,16 @@ export default function OverlayApp() {
     }
     if (m.t === 'show-polaroid') showPolaroid(m.photoId, getIdentity()?.deviceId ?? '');
     if (m.t === 'spawn-toy') spawnToy(m.kind);
+    if (m.t === 'plane-local') engine.current?.planeOut();
+    if (m.t === 'knock-local') {
+      const e = engine.current;
+      if (e) e.knockHere(e.partnerSide(), e.H * 0.5);
+    }
+    if (m.t === 'scare-local') {
+      const ok = engine.current?.sendScare();
+      if (!ok) toast({ title: 'Nobody to scare', body: 'Your partner is not connected right now.', icon: 'cat' });
+    }
+    if (m.t === 'tool') engine.current?.setTool(m.kind);
     if (m.t === 'update-ready')
       toast({ title: `Long Distance ${m.version} is ready`, body: 'It installs by itself next time you step away. Your pairing stays as it is.', icon: 'star', page: 'settings' });
   });
@@ -657,10 +709,12 @@ export default function OverlayApp() {
     setCatMenu(null);
     if (!e) return;
     if (a === 'pet') e.petCat();
-    if (a === 'feed') spawnToy('sushi');
-    if (a === 'water') spawnToy('milk');
-    if (a === 'play') spawnToy('yarn');
-    if (a === 'brush') e.brush();
+    if (a === 'feed') e.setTool('food');
+    if (a === 'water') e.setTool('water');
+    if (a === 'play') e.setTool('wand');
+    if (a === 'brush') e.setTool('brush');
+    if (a === 'bath') e.setTool('sponge');
+    if (a === 'treat') e.setTool('treat');
     if (a === 'trick') e.trick();
     if (a === 'nap') e.nap();
     if (a === 'send' && !e.deliver()) toast({ title: `${e.pet.name} cannot go right now`, body: `${partnerName} needs to be online, and it cannot be mid-jump.`, icon: 'cat' });
@@ -689,7 +743,8 @@ export default function OverlayApp() {
       }
       const hit = e.pointerMove(ev.clientX, ev.clientY) || overDom(ev.clientX, ev.clientY);
       setInteractive(hit);
-      document.body.style.cursor = hit && !overDom(ev.clientX, ev.clientY) ? 'grab' : '';
+      // holding a tool: the tool is the cursor
+      document.body.style.cursor = e.care.tool ? 'none' : hit && !overDom(ev.clientX, ev.clientY) ? 'grab' : '';
     };
     const down = (ev: MouseEvent) => {
       if (laserRef.current) {
@@ -723,7 +778,7 @@ export default function OverlayApp() {
   const open = (page?: string, arg?: any) => page && bus({ t: 'open', page: page as any, arg });
 
   return (
-    <div className="ov">
+    <div className={`ov ${scaring ? 'scaring' : ''}`}>
       <canvas ref={canvasRef} className="ov-canvas" />
 
       <AnimatePresence>

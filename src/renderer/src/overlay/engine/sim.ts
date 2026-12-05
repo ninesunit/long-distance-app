@@ -8,7 +8,6 @@
 // from the main process a few times a second and move when windows move.
 
 import type { PetSnap, ToyKind } from '@shared/types';
-import { ANCHORS } from '../../lib/sprites';
 
 export type Mode =
   | 'idle'
@@ -59,7 +58,11 @@ export type Mode =
   | 'shiver' // cold or rainy where you are
   | 'flop' // flat as a pancake on a hot afternoon
   | 'focus' // keeping you company during a focus session
-  | 'present'; // proudly showing off something it found
+  | 'present' // proudly showing off something it found
+  | 'soap' // being lathered with the sponge
+  | 'treat' // taking a treat from your hand
+  | 'belly' // rolled over, belly up (a trap)
+  | 'grab'; // the trap: all four paws
 
 export interface ToyView {
   id: string;
@@ -86,6 +89,8 @@ export interface CursorView {
 export interface SimEnv {
   width: () => number;
   scale: () => number;
+  /** Body size relative to an adult (kittens are smaller). */
+  size?: () => number;
   groundH: () => number; // px from the top of the screen to the ground
   toys: () => ToyView[];
   ledges: () => LedgeView[];
@@ -93,6 +98,14 @@ export interface SimEnv {
   userIdle: () => number; // seconds since the person last touched the computer
   laser: () => { x: number; y: number } | null; // y = px above ground
   needs: () => { fullness: number; thirst: number; energy: number; happiness: number };
+  /** The shared bowls on this screen: where they are and how full (0-100). */
+  bowls?: () => { food: { x: number; level: number }; water: { x: number; level: number } } | null;
+  /** Eat up to `want` from a bowl; returns how much it got. */
+  eatBowl?: (which: 'food' | 'water', want: number) => number;
+  /** The partner is around less right now (thoughts drift to them). */
+  partnerAway?: () => boolean;
+  /** A proper meal: it grows a little. */
+  grow?: (meals: number) => void;
   musicOn: () => boolean;
   sound: (id: string) => void;
   consumeToy: (id: string) => void;
@@ -181,6 +194,9 @@ export class PetSim {
   private lastBeg = 0;
   private lastAttention = Date.now();
   private perchSince = 0;
+  /** Climbing up onto the window you are using, for a nap on top of it. */
+  private napWish = false;
+  private lastThought = 0;
   private wasAway = false;
   private zoomLeft = 0;
   private stalkX = 0;
@@ -216,7 +232,7 @@ export class PetSim {
   }
 
   get catW() {
-    return 62 * this.env.scale();
+    return 62 * this.env.scale() * (this.env.size ? this.env.size() : 1);
   }
 
   private hour() {
@@ -261,6 +277,16 @@ export class PetSim {
   /** Height above the ground right now. */
   get abs() {
     return this.base + this.y;
+  }
+
+  /** A thought bubble with whatever is on its mind. */
+  private think(n: ReturnType<SimEnv['needs']>) {
+    this.lastThought = Date.now();
+    const D = this.drives;
+    const what =
+      n.fullness < 60 ? 'food' : n.thirst < 60 ? 'water' : n.energy < 40 ? 'sleep' : (this.env.partnerAway?.() ?? false) && Math.random() < 0.6 ? 'heart' : D.play > 60 ? 'yarn' : pick(['fish', 'fly', 'heart']);
+    this.set('sit', rnd(4, 6));
+    this.say('think:' + what, 3.6);
   }
 
   private say(mood: string, secs = 1.6) {
@@ -459,6 +485,98 @@ export class PetSim {
     this.plan = { mode: 'leave', dur: run ? 1 : 0 };
     this.facing = this.leaveDir;
     this.set('leave');
+  }
+
+  /** Walk over to a bowl and eat (or drink) from it. */
+  goBowl(which: 'food' | 'water') {
+    const b = this.env.bowls?.()?.[which];
+    if (!b) return;
+    if (this.perch) return this.goDown();
+    const side = b.x > this.x ? -1 : 1;
+    this.toyId = 'bowl:' + which;
+    this.walkTo(b.x + side * this.catW * 0.5, { mode: which === 'food' ? 'eat' : 'drink', dur: rnd(3.2, 4.4), toyId: this.toyId }, Math.abs(b.x - this.x) > 500);
+  }
+
+  private careBusy() {
+    return this.gone || ['held', 'fall', 'jump', 'land', 'leave', 'edgeout', 'edgepeek', 'wallclimb', 'wallhang', 'wallslide', 'bath', 'wet', 'shake'].includes(this.mode);
+  }
+
+  /** Being lathered with the sponge: it sits still and puts up with it. */
+  soap() {
+    if (this.careBusy()) return;
+    if (this.mode !== 'soap') {
+      this.plan = null;
+      this.set('soap', 1.6);
+      if (Math.random() < 0.5) this.env.sound('meow-small');
+    } else this.dur = Math.max(this.dur, this.t + 1.4);
+  }
+
+  /** The shower after the soap: the bath, then wet, then a big shake. */
+  shower() {
+    if (this.gone) return;
+    this.plan = null;
+    this.set('bath', 2.6);
+  }
+
+  /** Brushed: purrs while it lasts. */
+  brushed() {
+    if (this.careBusy() || this.mode === 'soap') return;
+    if (this.mode !== 'purr') {
+      this.plan = null;
+      this.set('purr', 1.4);
+      this.env.sound('purr');
+    } else this.dur = Math.max(this.dur, this.t + 1.2);
+    this.lastAttention = Date.now();
+  }
+
+  /** Had enough of that: off it goes. */
+  enough() {
+    if (this.careBusy()) return;
+    this.say('!', 1.2);
+    this.env.sound('meow-small');
+    const W = this.env.width();
+    const to = this.x < W / 2 ? this.x + rnd(260, 420) * this.env.scale() / 1.4 : this.x - rnd(260, 420) * this.env.scale() / 1.4;
+    this.walkTo(Math.max(60, Math.min(W - 60, to)), { mode: 'groom', dur: rnd(3, 5) });
+  }
+
+  /** Sniffs the treat in your hand. */
+  sniff(atX: number) {
+    if (this.careBusy()) return;
+    this.facing = atX >= this.x ? 1 : -1;
+    this.say('?', 0.9);
+  }
+
+  /** Takes the treat. */
+  takeTreat() {
+    if (this.careBusy()) return;
+    this.plan = null;
+    this.set('treat', 1.3);
+    this.say('love', 1.4);
+    this.env.sound('meow-happy');
+    this.lastAttention = Date.now();
+  }
+
+  /** Too many treats: turns its nose up. */
+  refuseTreat() {
+    if (this.careBusy()) return;
+    this.facing = -this.facing as 1 | -1;
+    this.set('sit', 2.4);
+    this.say('...', 1.4);
+  }
+
+  /** Rolled over: a rub might get purrs, or all four paws. */
+  rubBelly(): 'purr' | 'grab' | null {
+    if (this.mode !== 'belly') return null;
+    this.lastAttention = Date.now();
+    if (Math.random() < 0.28) {
+      this.set('grab', 0.9);
+      this.env.sound('hiss');
+      return 'grab';
+    }
+    this.dur = Math.max(this.dur, this.t + 2);
+    this.env.feed({ happiness: 3 }, 1);
+    this.env.sound('purr');
+    return 'purr';
   }
 
   /** Off to the partner on its own: a slow, unhurried walk to the edge. */
@@ -870,6 +988,23 @@ export class PetSim {
       const f = find(['sushi', 'fish', 'cupcake']);
       if (f) return goTo(f, 'eat', 3.4);
     }
+    // the bowls: it helps itself when it is peckish
+    const bw = this.env.bowls?.();
+    if (bw && !this.anchored) {
+      if (n.thirst < 55 && bw.water.level > 3) return this.goBowl('water');
+      if (n.fullness < 55 && bw.food.level > 3) return this.goBowl('food');
+      // an empty bowl and a rumbling tummy: sit by it and stare at you
+      if (Date.now() - this.lastBeg > 75_000 && !onLedge) {
+        const empty = n.fullness < 32 && bw.food.level <= 3 ? 'food' : n.thirst < 32 && bw.water.level <= 3 ? 'water' : null;
+        if (empty) {
+          this.lastBeg = Date.now();
+          const b = bw[empty];
+          this.toyId = 'bowl:' + empty;
+          this.walkTo(b.x + (b.x > this.x ? -1 : 1) * this.catW * 0.55, { mode: 'beg', dur: rnd(5, 8), toyId: this.toyId });
+          return;
+        }
+      }
+    }
     // Hungry or thirsty with nothing to eat: come and ask.
     if ((n.fullness < 30 || n.thirst < 30) && Date.now() - this.lastBeg > 90_000 && cur && !onLedge) {
       this.lastBeg = Date.now();
@@ -884,6 +1019,8 @@ export class PetSim {
 
     const W = this.env.width();
     const options: [number, () => void][] = [];
+    // in a good mood with you around: rolls over and shows its belly
+    if (!onLedge && n.happiness > 65 && D.affection > 50 && idle < 60) options.push([3, () => this.set('belly', rnd(6, 10))]);
     const ledges = this.reachableLedges();
     const perchedFor = onLedge ? (performance.now() - this.perchSince) / 1000 : 0;
 
@@ -904,6 +1041,15 @@ export class PetSim {
         [6, () => this.set('idle', rnd(2, 4))],
         [3, () => this.set('stretch', 1.4)]
       );
+    } else if (onLedge && this.napWish) {
+      // made it up onto your window: curl up there and keep you company
+      this.napWish = false;
+      if (n.energy < 45) {
+        this.set('sleep', rnd(40, 90));
+        this.say('zzz', 3);
+        this.env.setSleeping(true);
+      } else this.set('loaf', rnd(30, 70));
+      return;
     } else if (onLedge) {
       options.push(
         [14, () => this.walkTo(this.x + rnd(-1, 1) * 160 * S, null)],
@@ -915,6 +1061,7 @@ export class PetSim {
       );
       if (ledges.length) options.push([7, () => this.goClimb(pick(ledges))]);
     } else {
+      this.napWish = false;
       const flag = this.env.flag?.() ?? null;
       const wx = this.env.weather?.() ?? null;
       // the other person is away: the cat naps more while it waits
@@ -946,8 +1093,16 @@ export class PetSim {
         ],
         // explore the screen edges
         [2 + D.curiosity / 25, () => this.goEdgePeek()],
+        // something on its mind: sits and has a little think
+        [Date.now() - this.lastThought > 120_000 ? 5 : 0, () => this.think(n)],
         [1 + D.curiosity / 40 + (D.play > 60 ? 2 : 0), () => this.goWallClimb()]
       );
+      // a nap on top of the window you are working in, close to you
+      const front = idle < 120 && n.energy < 75 ? ledges.find((l) => l.front && l.h > 80 * S) : undefined;
+      if (front) options.push([(afternoon ? 9 : 4) * (n.energy < 45 ? 2 : 1), () => {
+        this.napWish = true;
+        this.goClimb(front);
+      }]);
       // pounce on a cursor that has been sitting still
       if (cur && cur.still > 10 && cur.h < 260 * S && Math.abs(cur.x - this.x) < 620 * (S / 1.4) && D.play > 35 && n.energy > 30) {
         options.push([
@@ -1113,8 +1268,11 @@ export class PetSim {
     this.plan = null;
     if (!p) return this.set(Math.random() < 0.5 ? 'idle' : 'sit', rnd(2, 5));
     const toy = this.env.toys().find((t) => t.id === p.toyId);
-    if (p.toyId && !toy) return this.set('idle', 1);
+    // the bowls are not toys: face the bowl and carry on
+    const bowl = p.toyId?.startsWith('bowl:') ? this.env.bowls?.()?.[p.toyId.slice(5) as 'food' | 'water'] : undefined;
+    if (p.toyId && !toy && !bowl) return this.set('idle', 1);
     if (toy) this.facing = toy.x >= this.x ? 1 : -1;
+    else if (bowl) this.facing = bowl.x >= this.x ? 1 : -1;
     this.toyId = p.toyId ?? null;
     switch (p.mode) {
       case 'crouch': {
@@ -1474,6 +1632,40 @@ export class PetSim {
       case 'gone':
         this.pose = 'sit';
         break;
+      case 'soap': {
+        // not thrilled, but it puts up with it
+        this.pose = 'sit';
+        this.x += Math.sin(this.t * 30) * 0.25;
+        this.sy = 1 - 0.02 * Math.abs(Math.sin(this.t * 6));
+        if (this.t > this.dur) {
+          this.say('!', 1);
+          this.set('shake', 0.8);
+        }
+        break;
+      }
+      case 'treat': {
+        this.pose = 'sit_happy';
+        this.sy = 1 - 0.03 * Math.abs(Math.sin(this.t * 12));
+        if (this.t > this.dur) this.set('happy', 1.4);
+        break;
+      }
+      case 'belly': {
+        this.pose = 'belly';
+        if (this.t > this.dur) {
+          this.set('sit', rnd(2, 4));
+          this.env.sound('meow-small');
+        }
+        break;
+      }
+      case 'grab': {
+        this.pose = 'belly';
+        this.x += Math.sin(this.t * 40) * 0.6;
+        if (this.t > this.dur) {
+          this.say('!', 1.2);
+          this.set('sit', rnd(1.5, 3));
+        }
+        break;
+      }
       case 'bath': {
         this.pose = 'sit';
         this.sy = 1 - 0.04 * Math.abs(Math.sin(this.t * 5));
@@ -1933,10 +2125,33 @@ export class PetSim {
       }
       case 'eat':
       case 'drink': {
-        this.pose = 'sit';
-        this.sy = 1 - 0.05 * Math.abs(Math.sin(this.t * 7));
+        this.pose = 'eat';
+        this.sy = 1 - 0.03 * Math.abs(Math.sin(this.t * 7));
         this.fx = this.mode === 'eat' ? 'crumbs' : 'drops';
         if (Math.floor(this.t / 1.1) !== Math.floor((this.t - dt) / 1.1)) this.env.sound(this.mode === 'eat' ? 'crunch' : 'lap');
+        if (this.t > this.dur && this.toyId?.startsWith('bowl:')) {
+          const which = this.toyId.slice(5) as 'food' | 'water';
+          const n = this.env.needs();
+          const need = which === 'food' ? 100 - n.fullness : 100 - n.thirst;
+          // one bowl point is worth about one and a half points of tummy
+          const got = this.env.eatBowl?.(which, Math.max(8, need / 1.5)) ?? 0;
+          if (got > 0) {
+            if (which === 'food') {
+              this.env.feed({ fullness: got * 1.5, happiness: 4 }, 4);
+              this.env.grow?.(got / 40);
+              this.env.learn?.('food', 'kibble');
+            } else this.env.feed({ thirst: got * 1.5, happiness: 2 }, 2);
+            this.say('love', 1.4);
+            // licks the bowl clean when it finished it
+            if (Math.random() < 0.45) this.set('groom', rnd(2.5, 4));
+            else this.set('sit', rnd(2, 4));
+          } else {
+            this.say('?', 1.6);
+            this.set('beg', rnd(3, 5));
+          }
+          this.toyId = null;
+          break;
+        }
         if (this.t > this.dur) {
           const toy = this.env.toys().find((x) => x.id === this.toyId);
           // what it gets depends on what was in the bowl, not on how it was eaten
@@ -2126,7 +2341,7 @@ export class PetSim {
     let pose = this.pose;
     if (this.blinking > 0) {
       this.blinking -= dt;
-      if (!pose.includes('_') && (ANCHORS[pose]?.eyes?.length ?? 0) > 0) pose = `${pose}_blink`;
+      if (!pose.includes('_')) pose = `${pose}_blink`;
     }
 
     const abs = this.abs;

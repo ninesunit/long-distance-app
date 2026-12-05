@@ -37,6 +37,33 @@ export function petXp(p: { xp?: number; xpBy?: Record<string, number> } | null |
   return n;
 }
 
+export type Stage = 'kitten' | 'teen' | 'adult' | 'elder';
+
+/** How grown up the cat is (see PetData.grow). */
+export function growthOf(p: { grow?: number; growBase?: number; adoptedAt?: number } | null | undefined): { growth: number; stage: Stage; elder: boolean } {
+  if (!p || (p.grow == null && p.growBase == null)) return { growth: 1, stage: 'adult', elder: false };
+  const g = Math.max(0, Math.min(1, (p.grow ?? 0) - (p.growBase ?? 0)));
+  const elder = g >= 1 && !!p.adoptedAt && Date.now() - p.adoptedAt > 240 * 86_400_000;
+  return { growth: g, stage: elder ? 'elder' : g < 0.35 ? 'kitten' : g < 0.8 ? 'teen' : 'adult', elder };
+}
+
+/** A few words about who the cat became, from how it was raised. */
+export function personalityOf(p: PetData): string[] {
+  const h = p.habits;
+  const out: string[] = [];
+  if (!h) return out;
+  const meals = Object.values(h.foods ?? {}).reduce<number>((a, b) => a + (b ?? 0), 0) + Object.values(p.fedBy ?? {}).reduce((a, b) => a + b, 0);
+  if ((h.pets ?? 0) >= 120) out.push('Cuddly');
+  if ((h.throws ?? 0) >= 12) out.push('Daredevil');
+  if (meals >= 60) out.push('Foodie');
+  if ((p.condition?.weight ?? 50) >= 75) out.push('Loves naps');
+  if (out.length === 0 && (h.pets ?? 0) < 20) out.push('Shy');
+  return out.slice(0, 3);
+}
+
+/** Growth from one full meal: about three weeks of regular meals to grow up. */
+export const GROW_PER_MEAL = 1 / 60;
+
 export function level(xp: number) {
   return Math.floor(Math.sqrt(Math.max(0, xp) / 30)) + 1;
 }

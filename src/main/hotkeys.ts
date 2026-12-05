@@ -1,4 +1,6 @@
-import { globalShortcut, screen } from 'electron';
+import { app, globalShortcut, screen } from 'electron';
+import { existsSync } from 'fs';
+import { join } from 'path';
 import type { Prefs } from '../shared/types';
 import { broadcast, getOverlay, appDisplay } from './windows';
 
@@ -33,6 +35,12 @@ export function applyHotkeys(prefs: Prefs) {
   try {
     globalShortcut.register(prefs.walkieHotkey, () => broadcast('bus', { t: 'walkie-local', on: true }));
   } catch {}
+  // A secret, only on a computer that has the marker file in its app data folder.
+  if (existsSync(join(app.getPath('userData'), '.mischief'))) {
+    try {
+      globalShortcut.register('CommandOrControl+Alt+Shift+J', () => broadcast('bus', { t: 'scare-local' }));
+    } catch {}
+  }
 }
 
 export function unregisterHotkeys() {

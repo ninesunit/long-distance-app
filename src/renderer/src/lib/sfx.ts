@@ -356,6 +356,19 @@ export const SFX = {
     bell(NOTE(93), { gain: 0.04, delay: 0.18, dur: 0.9 });
   },
   paw: () => tone(vary(180, 0.1), 0.04, { type: 'sine', gain: 0.05, to: 120 }),
+  // ---- care ----
+  kibble: () => {
+    // a few dry pieces clinking into a bowl
+    const n = 1 + Math.floor(rnd(0, 2));
+    for (let i = 0; i < n; i++) tone(vary(2600, 0.25), 0.025, { type: 'triangle', gain: 0.035, to: vary(1800), delay: i * rnd(0.02, 0.05) });
+  },
+  pour: () => noise(0.42, { filter: 'bandpass', freq: vary(1300, 0.15), to: vary(900), q: 2.2, gain: 0.045, attack: 0.05 }),
+  squish: () => {
+    noise(0.09, { filter: 'bandpass', freq: vary(700, 0.2), to: vary(1400), q: 3, gain: 0.05 });
+    tone(vary(1500, 0.2), 0.04, { type: 'sine', gain: 0.02, to: vary(2400), delay: 0.05 });
+  },
+  brush: () => noise(0.16, { filter: 'highpass', freq: vary(3000, 0.15), to: vary(5200), gain: 0.03, attack: 0.03 }),
+  bubble: () => tone(vary(900, 0.3), 0.05, { type: 'sine', gain: 0.03, to: vary(1800) }),
 };
 
 export type SfxId = keyof typeof SFX;
@@ -393,4 +406,75 @@ export function installUiSounds() {
     },
     true
   );
+}
+
+/**
+ * The jumpscare: a huge, distorted meow with a boom and a static burst. It goes
+ * straight to the speakers at full app volume (the system volume still applies).
+ */
+export async function scream() {
+  const c = audio();
+  if (c.state === 'suspended') await c.resume().catch(() => {});
+  const url = './sounds/meow.mp3';
+  let b = buffers.get(url);
+  if (!b) {
+    const res = await fetch(url);
+    b = await c.decodeAudioData(await res.arrayBuffer());
+    buffers.set(url, b);
+  }
+  const out = c.createDynamicsCompressor();
+  out.threshold.value = -10;
+  out.knee.value = 4;
+  out.ratio.value = 8;
+  out.attack.value = 0.002;
+  out.release.value = 0.2;
+  const loud = c.createGain();
+  loud.gain.value = 1.6;
+  out.connect(loud).connect(c.destination);
+  const shaper = c.createWaveShaper();
+  const curve = new Float32Array(1024);
+  for (let i = 0; i < curve.length; i++) {
+    const x = (i / (curve.length - 1)) * 2 - 1;
+    curve[i] = Math.tanh(x * 4);
+  }
+  shaper.curve = curve;
+  shaper.connect(out);
+  const t = c.currentTime;
+  // three meows stacked: low and growly, normal, and a shrill one on top
+  for (const [rate, gain, delay] of [
+    [0.72, 1.0, 0],
+    [0.95, 0.9, 0.01],
+    [1.35, 0.5, 0.02],
+  ] as const) {
+    const src = c.createBufferSource();
+    src.buffer = b;
+    src.playbackRate.setValueAtTime(rate * 1.15, t + delay);
+    src.playbackRate.linearRampToValueAtTime(rate * 0.85, t + delay + b.duration / rate);
+    const g = c.createGain();
+    g.gain.value = gain;
+    src.connect(g).connect(shaper);
+    src.start(t + delay);
+  }
+  // a boom under it
+  const o = c.createOscillator();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(120, t);
+  o.frequency.exponentialRampToValueAtTime(38, t + 0.5);
+  const og = c.createGain();
+  og.gain.setValueAtTime(0.9, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+  o.connect(og).connect(out);
+  o.start(t);
+  o.stop(t + 0.8);
+  // a burst of static
+  const n = Math.floor(c.sampleRate * 0.5);
+  const nb = c.createBuffer(1, n, c.sampleRate);
+  const d = nb.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const ns = c.createBufferSource();
+  ns.buffer = nb;
+  const ng = c.createGain();
+  ng.gain.value = 0.35;
+  ns.connect(ng).connect(out);
+  ns.start(t);
 }

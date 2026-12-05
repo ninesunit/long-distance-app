@@ -135,13 +135,13 @@ async function launch(profile) {
       await A.app.evaluate(({ BrowserWindow, screen }) => {
         const a = screen.getPrimaryDisplay().workArea;
         // off to the right, clear of the hub windows (a covered top edge is rightly no ledge)
-        const w = new BrowserWindow({ x: a.x + a.width - 460, y: a.y + 240, width: 420, height: 300, title: 'e2e probe', show: true });
+        const w = new BrowserWindow({ x: a.x + a.width - 292, y: a.y + 240, width: 280, height: 300, title: 'e2e probe', show: true });
         w.loadURL('data:text/html,<title>e2e probe</title>');
         w.moveTop();
         globalThis.__e2eProbe = w;
       });
       let found = null;
-      await until(async () => (found = await ovA.evaluate(() => window.__ldEngine['desk'].ledges.find((l) => Math.abs(l.x1 - l.x0 - 420) < 40) ?? null)), 8000, 'probe ledge').catch(() => {});
+      await until(async () => (found = await ovA.evaluate(() => window.__ldEngine['desk'].ledges.find((l) => Math.abs(l.x1 - l.x0 - 280) < 30) ?? null)), 8000, 'probe ledge').catch(() => {});
       ok('a real window on screen is found as a ledge the cat can climb', !!found, found ? `${Math.round(found.x1 - found.x0)}px wide` : JSON.stringify(await A.app.evaluate(() => globalThis.__ldDesk?.debug)));
       await A.app.evaluate(() => globalThis.__e2eProbe?.destroy());
     }
@@ -373,6 +373,68 @@ async function launch(profile) {
     await until(async () => !(await leader.evaluate(() => [...window.__ldEngine.toys.values()].some((t) => t.kind === 'milk'))), 40000, 'milk drunk');
     const afterDrink = await needs(leader);
     ok('the cat drinks the water, the bowl goes and thirst goes up', afterDrink.t > 80, `thirst 60 -> ${afterDrink.t.toFixed(0)}`);
+
+    // ---- 1.9: bowls, tools, growing, planes, knocks, the scare ----
+    // a filled bowl on the shared record: the hungry cat walks over and eats from it
+    await leaderHub.evaluate(() => window.ld.patch('couple', 'bowls', { food: 80, water: 0, at: Date.now() }, { food: 0, water: 0, at: 0 }));
+    await until(async () => (await leader.evaluate(() => window.__ldEngine.care.bowls.food)) >= 79, 8000, 'bowls synced');
+    // (wide awake, or at night it may just sleep through the check)
+    await leader.evaluate(() => { const e = window.__ldEngine; e.needs = { ...e.needs, fullness: 35, energy: 100, thirst: 90 }; e.sim['set']('idle', 0.2); });
+    let bowlAfter = 80;
+    await until(async () => (bowlAfter = await leader.evaluate(() => window.__ldEngine.care.bowls.food)) < 79, 45000, 'ate from bowl').catch(async () => console.log('  bowl diag', JSON.stringify(await leader.evaluate(() => { const e = window.__ldEngine; return { mode: e.sim.mode, toy: e.sim['toyId'], plan: e.sim['plan'], x: e.sim.x, bowl: e.care.bowlPos('food'), needs: e.needs, anchored: e.sim['anchored'] }; }))));
+    const fedFromBowl = await needs(leader);
+    ok('the hungry cat eats from the food bowl, the bowl goes down and fullness up', bowlAfter < 79 && fedFromBowl.f > 40, `bowl 80 -> ${bowlAfter.toFixed(0)}, fullness 35 -> ${fedFromBowl.f.toFixed(0)}`);
+    const otherBowl = await (leader === ovA ? ovB : ovA).evaluate(() => window.__ldEngine.care.bowls.food);
+    ok('both computers see the same bowl level', Math.abs(otherBowl - bowlAfter) < 2, `${bowlAfter.toFixed(0)} / ${otherBowl.toFixed(0)}`);
+
+    // a care tool picked in the hub ends up in the hand on the desktop, and again puts it away
+    await leaderHub.evaluate(() => window.ld.bus({ t: 'tool', kind: 'brush' }));
+    await until(async () => (await leader.evaluate(() => window.__ldEngine.care.tool)) === 'brush', 4000, 'tool in hand').catch(() => {});
+    const held = await leader.evaluate(() => window.__ldEngine.care.tool);
+    await leaderHub.evaluate(() => window.ld.bus({ t: 'tool', kind: 'brush' }));
+    await wait(300);
+    const away = await leader.evaluate(() => window.__ldEngine.care.tool);
+    ok('a care tool from the hub is held on the desktop and put away again', held === 'brush' && !away, `${held} -> ${away}`);
+
+    // raising a kitten: growth stage and size follow meals
+    await leaderHub.evaluate(async () => {
+      const r = await window.ld.get('pet', 'main');
+      window.ld.patch('pet', 'main', { grow: r?.data.grow ?? 0, growBase: r?.data.grow ?? 0, adoptedAt: Date.now() });
+    });
+    await until(async () => (await leader.evaluate(() => window.__ldEngine.growth)) < 0.1, 6000, 'kitten').catch(() => {});
+    const kitten = await leader.evaluate(() => ({ g: window.__ldEngine.growth, w: window.__ldEngine.catBox.w }));
+    await leader.evaluate(() => window.__ldEngine['grow'](30));
+    await wait(400);
+    const teen = await leader.evaluate(() => ({ g: window.__ldEngine.growth, w: window.__ldEngine.catBox.w }));
+    ok('a kitten grows with meals and gets bigger', kitten.g < 0.1 && teen.g > 0.4 && teen.w > kitten.w, `growth ${kitten.g.toFixed(2)} -> ${teen.g.toFixed(2)}, ${kitten.w.toFixed(0)}px -> ${teen.w.toFixed(0)}px`);
+    // back to grown up for the rest of the run
+    await leader.evaluate(() => window.__ldEngine['grow'](60));
+
+    // a paper plane from one computer glides in on the other and opens with a click
+    await hubB.evaluate(() => window.ld.bus({ t: 'plane-local' }));
+    await ovB.evaluate(() => window.ld.live({ t: 'plane', by: window.__ldEngine.me, text: 'hello from e2e' }));
+    await until(async () => (await ovA.evaluate(() => window.__ldEngine['planes'].some((p) => !p.out && p.u >= 1))), 8000, 'plane landed').catch(() => {});
+    const pl = await ovA.evaluate(() => { const p = window.__ldEngine['planes'].find((q) => !q.out); return p ? { x: p.x, y: p.y, text: p.text } : null; });
+    if (pl) await ovA.evaluate(({ x, y }) => window.__ldEngine.pointerDown(x, y - 4 * window.__ldEngine.S, 0), pl);
+    await wait(300);
+    const planesLeft = await ovA.evaluate(() => window.__ldEngine['planes'].filter((q) => !q.out).length);
+    ok('a paper plane lands on the partner screen and opens on click', !!pl && pl.text === 'hello from e2e' && planesLeft === 0, pl ? `landed at ${Math.round(pl.x)}` : 'no plane');
+
+    // a knock shows on the other side
+    await hubB.evaluate(() => window.ld.bus({ t: 'knock-local' }));
+    await until(async () => (await ovA.evaluate(() => window.__ldEngine['knocks'].length)) > 0, 4000, 'knock').catch(() => {});
+    ok('a knock thumps on the partner screen', (await ovA.evaluate(() => window.__ldEngine['knocks'].length)) > 0);
+
+    // the scare goes to the partner only, covers the screen and swallows the mouse
+    await ovB.evaluate(() => window.__ldEngine.sendScare());
+    await until(async () => (await ovA.evaluate(() => window.__ldEngine['scareT'])) >= 0, 4000, 'scare').catch(() => {});
+    const scareA = await ovA.evaluate(() => ({ t: window.__ldEngine['scareT'], hit: window.__ldEngine.pointerMove(5, 5) }));
+    const scareB = await ovB.evaluate(() => window.__ldEngine['scareT']);
+    await wait(250);
+    await ovA.screenshot({ path: path.join(shots, 'scare.png') }).catch(() => {});
+    await until(async () => (await ovA.evaluate(() => window.__ldEngine['scareT'])) < 0, 6000, 'scare over').catch(() => {});
+    const overA = await ovA.evaluate(() => window.__ldEngine['scareT']);
+    ok('the scare shows only on the partner screen, blocks the mouse, then goes away', scareA.t >= 0 && scareA.hit && scareB < 0 && overA < 0, `A ${scareA.t.toFixed(2)} B ${scareB}`);
 
     // a toy thrown at the edge goes over to the partner's screen
     await leaderHub.evaluate(() => window.ld.bus({ t: 'spawn-toy', kind: 'yarn' }));

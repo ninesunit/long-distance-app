@@ -509,3 +509,8 @@
   height: 26px;
   width: auto;
 }
+
+/* the jumpscare: nothing but the canvas */
+.ov.scaring > *:not(.ov-canvas) {
+  visibility: hidden !important;
+}

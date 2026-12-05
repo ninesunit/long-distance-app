@@ -54,6 +54,7 @@ export default function DockApp() {
   const [walkieTx, setWalkieTx] = useState(false);
   const [walkieRx, setWalkieRx] = useState(false);
   const [partnerTalking, setPartnerTalking] = useState(false);
+  const [plane, setPlane] = useState<string | null>(null);
   const [menu, setMenuRaw] = useState<null | 'heart' | 'flag' | 'focus' | 'pages' | 'send'>(null);
   const setMenu = (v: boolean | ((m: boolean) => boolean), which: 'heart' | 'flag' | 'focus' | 'pages' | 'send' = 'heart') => {
     setMenuRaw((cur) => {
@@ -521,12 +522,17 @@ export default function DockApp() {
                     ['kiss', 'Send a kiss', 'heart'],
                     ['hug', 'Send a hug', 'hug'],
                     ['boop', 'Boop', 'paw'],
+                    ['knock', 'Knock knock', 'paw'],
                     ['goodnight', 'Say goodnight', 'moon'],
                   ] as const
                 ).map(([k, label, icon], i) => (
                   <motion.button
                     key={k}
-                    onClick={() => tap(k)}
+                    onClick={() => {
+                      if (k !== 'knock') return tap(k);
+                      setMenu(false);
+                      bus({ t: 'knock-local' });
+                    }}
                     initial={{ opacity: 0, x: -8 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ delay: i * 0.04 }}
@@ -578,6 +584,34 @@ export default function DockApp() {
                     <img className="px" src={iconPath('star')} />
                     Send what you copied
                   </motion.button>
+                  {plane === null ? (
+                    <motion.button onClick={() => setPlane('')} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.12 }} title={`A quick note that glides across ${partnerName}'s screen`}>
+                      <img className="px" src={iconPath('letter')} />
+                      Fold a paper plane
+                    </motion.button>
+                  ) : (
+                    <form
+                      className="dock-plane"
+                      onSubmit={(ev) => {
+                        ev.preventDefault();
+                        const text = plane.trim().slice(0, 80);
+                        if (!text) return;
+                        if (!connected) {
+                          flash(`${partnerName} is not connected right now`);
+                          return;
+                        }
+                        sendLive({ t: 'plane', by: me ?? '', text });
+                        bus({ t: 'plane-local' });
+                        play('whoosh');
+                        setPlane(null);
+                        setMenuRaw(null);
+                        flash('Your plane is on its way');
+                      }}
+                    >
+                      <input autoFocus maxLength={80} value={plane} placeholder="A little note..." onChange={(ev) => setPlane(ev.target.value)} onKeyDown={(ev) => ev.key === 'Escape' && setPlane(null)} />
+                      <button disabled={!plane.trim()}>Throw</button>
+                    </form>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>

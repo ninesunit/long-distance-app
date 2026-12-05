@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ld, bus, useCollection, useIdentity, useNow, useRecord } from '../../lib/api';
-import type { CatHome } from '@shared/types';
+import type { BowlsRec, CatHome } from '@shared/types';
+import { toolIcon, TOOL_LABEL, type ToolKind } from '../../overlay/engine/care';
 import { play } from '../../lib/sfx';
 import { ACCESSORIES, TOYS, toyDef, toyPath, accPath, type ToyCategory } from '../../lib/sprites';
-import { currentNeeds, levelProgress, moodOf, petXp, DEFAULT_PET } from '../../lib/needs';
+import { currentNeeds, growthOf, personalityOf, levelProgress, moodOf, petXp, DEFAULT_PET } from '../../lib/needs';
 import { Bar, CatPreview, Icon, PageHeader, Segmented, rise, stagger } from '../../ui/kit';
 import { ago } from '../../lib/time';
 import { BREEDS, breedById } from '../../lib/coat';
@@ -13,7 +14,6 @@ import { favouriteOf } from '../../lib/couple';
 import type { Gift, HubPage, PetData, Toy } from '@shared/types';
 
 const CATS: { id: ToyCategory; label: string }[] = [
-  { id: 'treats', label: 'Treats' },
   { id: 'cozy', label: 'Cozy' },
   { id: 'toys', label: 'Toys' },
   { id: 'decor', label: 'Decor' },
@@ -32,7 +32,7 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
     [gifts]
   );
   const [hoverAcc, setHoverAcc] = useState<string | null | undefined>(undefined);
-  const [cat, setCat] = useState<ToyCategory>('treats');
+  const [cat, setCat] = useState<ToyCategory>('cozy');
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(pet.name);
   const [dropped, setDropped] = useState<string | null>(null);
@@ -52,13 +52,16 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
   const chonk = Math.max(0, Math.min(1, (cond.weight - 62) / 28));
   const build = cond.weight >= 80 ? 'Chonky' : cond.weight >= 64 ? 'A bit round' : 'Healthy';
   const coat = cond.dirt >= 70 ? 'Filthy' : cond.dirt >= 35 ? 'Dusty' : 'Clean';
-  const [bathing, setBathing] = useState(false);
-  const bath = () => {
-    ld.patch('pet', 'main', { bathAt: Date.now(), bathBy: ident?.deviceId }, DEFAULT_PET);
-    play('splash');
-    setBathing(true);
-    setTimeout(() => setBathing(false), 2400);
+  const bowls = useRecord<BowlsRec>('couple', 'bowls')?.data ?? { food: 0, water: 0, at: 0 };
+  const icons = useMemo(() => Object.fromEntries((['food', 'water', 'treat', 'wand', 'brush', 'sponge'] as ToolKind[]).map((k) => [k, toolIcon(k)])) as Record<ToolKind, string>, []);
+  const [picked, setPicked] = useState<ToolKind | null>(null);
+  const pick = (kind: ToolKind) => {
+    bus({ t: 'tool', kind });
+    play('pop');
+    setPicked(kind);
+    setTimeout(() => setPicked((d) => (d === kind ? null : d)), 1600);
   };
+  const growth = growthOf(pet);
   const setBreed = (id: string) => {
     ld.patch('pet', 'main', { breed: id }, DEFAULT_PET);
     play('sparkle');
@@ -87,7 +90,7 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
         <motion.section className="card cat-stage" variants={rise}>
           <div className="cat-stage-bg" />
           <div className="cat-stage-cat">
-            <CatPreview accessory={shown} breed={shownBreed} chonk={chonk} dirt={cond.dirt} scale={4.4 - 0.7 * chonk} />
+            <CatPreview accessory={shown} breed={shownBreed} chonk={chonk} dirt={cond.dirt} growth={growth.growth} elder={growth.stage === 'elder'} scale={4.4 - 0.7 * chonk} />
           </div>
           <div className="cat-stage-info">
             {editing ? (
@@ -121,6 +124,9 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
               <span className={`chip ${where === 'On your screen' ? 'mint' : ''}`}>{where}</span>
               {favFood && <span className="chip">Loves {favFood.toLowerCase()}</span>}
               <span className="chip">born {ago(pet.born, now)}</span>
+              {personalityOf(pet).map((t) => (
+                <span key={t} className="chip">{t}</span>
+              ))}
             </div>
             {ident?.partnerId && <BondBar bond={pet.bond} me={ident.deviceId} partner={ident.partnerId} partnerName={ident.partnerName ?? 'Partner'} catName={pet.name} />}
             <div className="lvl">
@@ -144,18 +150,17 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
           <Bar label="Water" value={needs.thirst} color="#9fd2f5" icon="star" />
           <Bar label="Energy" value={needs.energy} color="#ffd97d" icon="lamp" />
           <Bar label="Love" value={needs.happiness} color="#f27c9a" icon="heart" />
+          <div className="bowl-row small">
+            <span className="faint">Food bowl</span>
+            <div className="bowl-track"><i style={{ width: `${Math.round(bowls.food)}%`, background: '#ffb98f' }} /></div>
+            <span className="faint">Water bowl</span>
+            <div className="bowl-track"><i style={{ width: `${Math.round(bowls.water)}%`, background: '#9fd2f5' }} /></div>
+          </div>
           <div className="quick-care">
-            {(
-              [
-                ['sushi', 'Feed'],
-                ['milk', 'Water'],
-                ['pillow', 'Nap spot'],
-                ['yarn', 'Play'],
-              ] as const
-            ).map(([k, l]) => (
-              <motion.button key={k} className="care-btn" onClick={() => drop(k)} whileHover={{ y: -3 }} whileTap={{ scale: 0.93 }}>
-                <img className="px" src={toyPath(k)} />
-                {dropped === k ? 'Dropped' : l}
+            {(['food', 'water', 'treat', 'wand', 'brush', 'sponge'] as ToolKind[]).map((k) => (
+              <motion.button key={k} className="care-btn" onClick={() => pick(k)} whileHover={{ y: -3 }} whileTap={{ scale: 0.93 }} title="Appears in your cursor on the desktop. Right-click to put it away.">
+                <img className="px" src={icons[k]} />
+                {picked === k ? 'In your hand' : TOOL_LABEL[k]}
               </motion.button>
             ))}
           </div>
@@ -168,16 +173,15 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
               <span className="faint small">Coat</span>
               <b className={coat !== 'Clean' ? 'warn' : ''}>{coat}</b>
             </div>
-            <motion.button className="btn sm" onClick={bath} whileTap={{ scale: 0.94 }} disabled={bathing}>
-              {bathing ? 'Splish splash' : 'Give a bath'}
-            </motion.button>
           </div>
           <div className="faint small">
-            {chonk > 0 ? 'Treats while it is already full make it round. Play works it off. ' : ''}
+            {chonk > 0 ? 'Topping up a full bowl or too many treats make it round. Play works it off. ' : ''}
             Ears droop when it is hungry or lonely, and it looks sleepy when tired.
           </div>
         </motion.section>
       </div>
+
+      <GrowCard pet={pet} me={ident?.deviceId} partner={ident?.partnerId ?? undefined} partnerName={ident?.partnerName ?? 'Partner'} />
 
       <motion.section className="card" variants={rise}>
         <div className="row section-head">
@@ -345,6 +349,71 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
 }
 
 /** Tug of war for the cat's heart: who has been looking after it more lately. */
+const STAGE_LABEL = { kitten: 'Kitten', teen: 'Teen', adult: 'Adult', elder: 'Elder' } as const;
+
+function GrowCard({ pet, me, partner, partnerName }: { pet: PetData; me?: string; partner?: string; partnerName: string }) {
+  const g = growthOf(pet);
+  const [sure, setSure] = useState(false);
+  const raising = pet.grow != null || pet.growBase != null;
+  const fed = pet.fedBy ?? {};
+  const mine = (me && fed[me]) || 0;
+  const theirs = (partner && fed[partner]) || 0;
+  const total = mine + theirs;
+  const adopt = () => {
+    if (!sure) {
+      setSure(true);
+      setTimeout(() => setSure(false), 4000);
+      return;
+    }
+    const base = pet.grow ?? 0;
+    ld.patch('pet', 'main', { grow: base, growBase: base, adoptedAt: Date.now(), fedBy: {} }, DEFAULT_PET);
+    play('sparkle');
+    setSure(false);
+  };
+  const steps: (keyof typeof STAGE_LABEL)[] = ['kitten', 'teen', 'adult', 'elder'];
+  const at = steps.indexOf(g.stage);
+  return (
+    <motion.section className="card grow-card" variants={rise}>
+      <div className="row section-head">
+        <h3>Growing up</h3>
+        <span className="muted small">
+          {raising
+            ? g.stage === 'kitten' || g.stage === 'teen'
+              ? 'Full bowls help it grow. About three weeks of regular meals to grow up.'
+              : 'All grown up. It turns into a wise elder after eight months together.'
+            : 'Your cat is already grown. You can raise it again from a tiny kitten.'}
+        </span>
+      </div>
+      <div className="grow-steps">
+        {steps.map((s, i) => (
+          <div key={s} className={`grow-step ${i < at ? 'past' : i === at ? 'now' : ''}`}>
+            <CatPreview accessory={null} breed={pet.breed} growth={s === 'kitten' ? 0.1 : s === 'teen' ? 0.55 : 1} elder={s === 'elder'} pose="sit" scale={1.8} />
+            <span>{STAGE_LABEL[s]}</span>
+          </div>
+        ))}
+      </div>
+      {raising && g.stage !== 'adult' && g.stage !== 'elder' && (
+        <div className="lvl-track">
+          <motion.i initial={{ width: 0 }} animate={{ width: `${Math.round(g.growth * 100)}%` }} transition={{ type: 'spring', stiffness: 70, damping: 16 }} />
+        </div>
+      )}
+      <div className="row small grow-foot">
+        {total > 0.5 ? (
+          <span className="faint">
+            {partner && theirs > 0.5 ? `Raised by you (${Math.round((mine / total) * 100)}%) and ${partnerName} (${Math.round((theirs / total) * 100)}%)` : 'Raised by you'}
+          </span>
+        ) : (
+          <span className="faint">{raising ? 'Fill its bowls to start raising it.' : ''}</span>
+        )}
+        <div className="spacer" />
+        <button className={`btn sm ${sure ? 'primary' : ''}`} onClick={adopt}>
+          {sure ? 'Tap again to start over' : raising ? 'Start over as a kitten' : 'Raise it from a kitten'}
+        </button>
+      </div>
+    </motion.section>
+  );
+}
+
 function BondBar({ bond, me, partner, partnerName, catName }: { bond?: Record<string, number>; me: string; partner: string; partnerName: string; catName: string }) {
   const a = bond?.[me] ?? 0;
   const b = bond?.[partner] ?? 0;

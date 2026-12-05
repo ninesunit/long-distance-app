@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { iconPath, drawCat, ANCHORS, preloadAll } from '../lib/sprites';
-import { applyLooks } from '../lib/looks';
+import { iconPath, drawCat, preloadAll } from '../lib/sprites';
+import { canvasSize } from '../lib/catdraw';
 import { play } from '../lib/sfx';
 
 export function Icon({ name, size = 22, className = '' }: { name: string; size?: number; className?: string }) {
@@ -139,12 +139,17 @@ export function CatPreview({
   breed,
   chonk = 0,
   dirt = 0,
+  growth = 1,
+  elder = false,
 }: {
   accessory: string | null;
   breed?: string;
   /** 0..1, how well fed it looks. */
   chonk?: number;
   dirt?: number;
+  /** 0 kitten .. 1 grown. */
+  growth?: number;
+  elder?: boolean;
   scale?: number;
   pose?: string;
   className?: string;
@@ -162,13 +167,15 @@ export function CatPreview({
   chonkRef.current = chonk;
   const dirtRef = useRef(dirt);
   dirtRef.current = dirt;
+  const growRef = useRef({ growth, elder });
+  growRef.current = { growth, elder };
   useEffect(() => {
     let raf = 0;
     let t0 = performance.now();
     let blinkAt = t0 + 2000;
     const off = document.createElement('canvas');
-    off.width = 96;
-    off.height = 80;
+    off.width = 128;
+    off.height = 96;
     const oc = off.getContext('2d')!;
     preloadAll();
     const loop = (now: number) => {
@@ -182,11 +189,10 @@ export function CatPreview({
         pose = `${pose}_blink`;
         if (now > blinkAt + 140) blinkAt = now + 2500 + Math.random() * 3000;
       }
-      const base = pose.split('_')[0];
-      const a = ANCHORS[base];
-      if (!a) return;
-      oc.clearRect(0, 0, 96, 80);
-      if (!drawCat(oc, pose, accRef.current, dirtRef.current >= 35 ? (cc, an) => applyLooks(cc, an, { dirt: dirtRef.current }) : undefined, breedRef.current)) return;
+      oc.clearRect(0, 0, off.width, off.height);
+      const g = growRef.current;
+      const a = drawCat(oc, pose, accRef.current, breedRef.current, { dirt: dirtRef.current, chonk: chonkRef.current, growth: g.growth, elder: g.elder, time: (now - t0) / 1000 });
+      void canvasSize;
       const dpr = devicePixelRatio || 1;
       const W = c.clientWidth * dpr;
       const H = c.clientHeight * dpr;
@@ -199,10 +205,13 @@ export function CatPreview({
       const bounce = happy ? Math.abs(Math.sin((now - t0) / 120)) * 3 : 0;
       // never bigger than the box: leave room above the ears for a hat
       const ch = chonkRef.current;
-      const fit = Math.min(scale, (c.clientHeight - 10) / (a.foot + 1 + 18), c.clientWidth / (a.w * 1.15 * (1 + 0.17 * ch)));
+      // size by the grown-up cat, so a kitten looks small in the same box
+      const ref0 = canvasSize(1, ch);
+      void a;
+      const fit = Math.min(scale, (c.clientHeight - 10) / (ref0.h + 18), c.clientWidth / (ref0.w * 1.1));
       const s = Math.max(0.5, fit) * dpr;
       ctx.translate(W / 2, H - 6 * dpr - bounce * dpr);
-      ctx.scale(s * (1 + 0.17 * chonkRef.current), s * breathe * (1 - 0.03 * chonkRef.current));
+      ctx.scale(s, s * breathe);
       ctx.drawImage(off, -Math.round(a.w / 2), -(a.foot + 1));
     };
     raf = requestAnimationFrame(loop);

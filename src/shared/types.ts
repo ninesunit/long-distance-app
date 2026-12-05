@@ -175,6 +175,28 @@ export interface PetData {
   /** Care points per person (deviceId), fading over a few weeks: the higher one is its favourite. */
   bond?: Record<string, number>;
   bondAt?: number;
+  /**
+   * Growing up: `grow` only ever goes up (meals add to it); a new kitten is
+   * adopted by setting `growBase` to the current `grow`. Growth = grow - growBase,
+   * 0 = newborn kitten, 1 = grown. Missing on both = a grown cat (pre-1.9).
+   */
+  grow?: number;
+  growBase?: number;
+  /** When the current cat was adopted (for growing old). */
+  adoptedAt?: number;
+  /** Meals given by each person (deviceId): who raised it. */
+  fedBy?: Record<string, number>;
+  /** Traits it picked up from how it was raised (0-100 each). */
+  traits?: Partial<Record<'playful' | 'cuddly' | 'lazy' | 'brave' | 'foodie', number>>;
+}
+
+/** The shared food and water bowls (record couple/bowls). Levels 0-100. */
+export interface BowlsRec {
+  food: number;
+  water: number;
+  at: number;
+  /** Who last topped them up. */
+  by?: string;
 }
 
 export interface Condition {
@@ -346,6 +368,9 @@ export type LiveMsg =
   | { t: 'cat-arrived'; by: string; at: number } // the partner's screen got the cat (handshake)
   | { t: 'cat-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; pose?: string } // held against the shared edge: it pokes out on their side
   | { t: 'toy-peek'; by: string; on: boolean; side: 'left' | 'right'; y: number; kind: string }
+  | { t: 'scare'; by: string }
+  | { t: 'plane'; by: string; text: string }
+  | { t: 'knock'; by: string; side: 'left' | 'right'; y: number }
   | { t: 'attn'; by: string; idle: number }; // how long since this person last touched their computer (s)
 
 /** Binary live payload kinds (audio / video frames). */
@@ -443,6 +468,9 @@ export type BusMsg =
   | { t: 'open'; page: HubPage; arg?: any }
   | { t: 'overlay-interactive'; on: boolean }
   | { t: 'spawn-toy'; kind: string }
+  | { t: 'scare-local' }
+  | { t: 'plane-local' }
+  | { t: 'knock-local' }
   | { t: 'laser-local'; on: boolean }
   | { t: 'walkie-local'; on: boolean }
   | { t: 'prefs'; prefs: Prefs }
@@ -458,6 +486,7 @@ export type BusMsg =
   | { t: 'walkie-state'; tx: boolean; rx: boolean }
   | { t: 'update-ready'; version: string }
   | { t: 'cat-call-local' }
+  | { t: 'tool'; kind: 'food' | 'water' | 'sponge' | 'brush' | 'wand' | 'treat' | null }
   | { t: 'cat-deliver' }; // the cat carries a parcel to the partner's screen
 
 export interface ImportProgress {

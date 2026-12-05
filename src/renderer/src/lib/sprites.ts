@@ -1,22 +1,10 @@
 // Sprite loading, cat anchors, accessory placement and the toy catalog.
 
-import anchorsJson from '../../../../assets/sprites/cat/anchors.json';
 import type { ToyKind } from '@shared/types';
-import { coatImage, tintEyes } from './coat';
+import { renderCat, type CatAnchor, type CatOpts } from './catdraw';
+import { coatOf } from './coat';
 
-export interface Anchor {
-  eyes: { x: number; y: number }[];
-  ears: [number, number][];
-  face?: [number, number];
-  head?: [number, number];
-  earGap?: number;
-  eyeGap?: number;
-  foot: number;
-  w: number;
-  h: number;
-}
-
-export const ANCHORS = anchorsJson as unknown as Record<string, Anchor>;
+export type Anchor = CatAnchor;
 
 const images = new Map<string, HTMLImageElement>();
 const ready = new Map<string, Promise<HTMLImageElement>>();
@@ -44,20 +32,12 @@ export function loadImg(path: string): Promise<HTMLImageElement> {
   return ready.get(path)!;
 }
 
-export const catPath = (pose: string) => `./sprites/cat/${pose}.png`;
 export const toyPath = (k: string) => `./sprites/toys/${k}.png`;
 export const accPath = (k: string) => `./sprites/acc/${k}.png`;
 export const iconPath = (k: string) => `./sprites/icons/${k}.png`;
 
-export const CAT_POSES = ['stand', 'walk0', 'walk1', 'walk2', 'walk3', 'sit', 'sleep', 'jump', 'carry'];
-export const CAT_VARIANTS = CAT_POSES.flatMap((p) => [p, `${p}_blink`, `${p}_happy`]).filter((p) => {
-  const base = p.split('_')[0];
-  return !p.includes('_') || (ANCHORS[base]?.eyes?.length ?? 0) > 0;
-});
-
 export async function preloadAll() {
   await Promise.all([
-    ...CAT_VARIANTS.map((p) => loadImg(catPath(p)).catch(() => null)),
     ...ACCESSORIES.map((a) => loadImg(accPath(a.id)).catch(() => null)),
     ...TOY_KINDS.map((k) => loadImg(toyPath(k)).catch(() => null)),
     ...[0, 1, 2, 3].map((i) => loadImg(toyPath(`flame${i}`)).catch(() => null)),
@@ -100,51 +80,52 @@ export const accById = (id: string | null | undefined) => ACCESSORIES.find((a) =
 
 const REF_EAR_GAP = 17;
 
+export type CatLook = Omit<Partial<CatOpts>, 'pose' | 'coat'>;
+
+let scratch: { c: HTMLCanvasElement; x: CanvasRenderingContext2D } | null = null;
+
 /**
- * Draw the cat (pose) with an optional accessory into ctx at native scale,
- * with the sprite's top-left at (0,0). Returns false if images aren't ready.
+ * Draw the cat (pose, see catdraw.ts) with an optional accessory into ctx at
+ * native scale, top-left at (0,0). Returns where its ears, face and feet are.
  */
-export function drawCat(
-  ctx: CanvasRenderingContext2D,
-  pose: string,
-  accessory: string | null,
-  /** Runs after the body is drawn and before the accessory (for eye and ear tweaks). */
-  post?: (ctx: CanvasRenderingContext2D, a: Anchor) => void,
-  breed?: string | null
-): boolean {
-  const base = pose.split('_')[0];
-  const a = ANCHORS[base];
-  const exact = img(catPath(pose));
-  const im = exact ?? img(catPath(base));
-  if (!im || !a) return false;
-  ctx.drawImage(coatImage(im, exact ? pose : base, a, breed), 0, 0);
-  post?.(ctx, a);
-  if (!pose.includes('_')) tintEyes(ctx, a, breed);
+export function drawCat(ctx: CanvasRenderingContext2D, pose: string, accessory: string | null, breed?: string | null, look: CatLook = {}): Anchor {
+  const r = renderCat({ ...look, pose, coat: coatOf(breed) });
+  const a = r.anchor;
+  if (!scratch) {
+    const c = document.createElement('canvas');
+    scratch = { c, x: c.getContext('2d', { willReadFrequently: true })! };
+  }
+  if (scratch.c.width !== r.w || scratch.c.height !== r.h) {
+    scratch.c.width = r.w;
+    scratch.c.height = r.h;
+  }
+  scratch.x.putImageData(new ImageData(r.data as Uint8ClampedArray<ArrayBuffer>, r.w, r.h), 0, 0);
+  ctx.drawImage(scratch.c, 0, 0);
   const acc = accById(accessory);
-  if (!acc) return true;
+  if (!acc) return a;
   const ai = img(accPath(acc.id));
-  if (!ai) return true;
-  const k = (a.earGap ?? REF_EAR_GAP) / REF_EAR_GAP;
+  if (!ai) return a;
+  const k = (a.earGap || REF_EAR_GAP) / REF_EAR_GAP;
   const w = Math.round(ai.width * k);
   const h = Math.round(ai.height * k);
   let x = 0,
     y = 0;
-  if (acc.slot === 'hat' && a.head) {
+  if (acc.slot === 'hat') {
     x = a.head[0] - w / 2;
     y = a.head[1] - h + acc.dy * k;
   } else if (acc.slot === 'ear' && a.ears.length === 2) {
     const ear = a.ears[1];
     x = ear[0] - w / 2 + 1;
     y = ear[1] + acc.dy * k;
-  } else if (acc.slot === 'face' && a.face) {
+  } else if (acc.slot === 'face') {
     x = a.face[0] - w / 2;
     y = a.face[1] - h / 2 + acc.dy * k;
-  } else if (acc.slot === 'neck' && a.face) {
+  } else if (acc.slot === 'neck') {
     x = a.face[0] - w / 2 - 2 * k;
     y = a.face[1] + 8 * k;
-  } else return true;
+  } else return a;
   ctx.drawImage(ai, Math.round(x), Math.round(y), w, h);
-  return true;
+  return a;
 }
 
 // ---------------------------------------------------------------------------
