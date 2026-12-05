@@ -22,8 +22,22 @@ export interface DeskState {
   t: number;
 }
 
+export interface Front {
+  id: string;
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+  /** Lower-case exe name without ".exe", e.g. "code", "chrome". */
+  exe: string;
+  cls: string;
+  title: string;
+}
+
 type Api = {
   list: () => { id: string; l: number; t: number; r: number; b: number; front: boolean }[];
+  front: () => Front | null;
+  moveCursor: (x: number, y: number) => void;
 };
 
 function loadApi(): Api | null {
@@ -42,6 +56,13 @@ function loadApi(): Api | null {
     const GetWindowLongW = user32.func('long __stdcall GetWindowLongW(void *hwnd, int idx)');
     const GetForegroundWindow = user32.func('void * __stdcall GetForegroundWindow()');
     const GetClassNameW = user32.func('int __stdcall GetClassNameW(void *hwnd, _Out_ uint16_t *buf, int max)');
+    const kernel32 = koffi.load('kernel32.dll');
+    const SetCursorPos = user32.func('bool __stdcall SetCursorPos(int x, int y)');
+    const GetWindowThreadProcessId = user32.func('uint32_t __stdcall GetWindowThreadProcessId(void *hwnd, _Out_ uint32_t *pid)');
+    const GetWindowTextW = user32.func('int __stdcall GetWindowTextW(void *hwnd, _Out_ uint16_t *buf, int max)');
+    const OpenProcess = kernel32.func('void * __stdcall OpenProcess(uint32_t access, bool inherit, uint32_t pid)');
+    const CloseHandle = kernel32.func('bool __stdcall CloseHandle(void *h)');
+    const QueryFullProcessImageNameW = kernel32.func('bool __stdcall QueryFullProcessImageNameW(void *h, uint32_t flags, _Out_ uint16_t *buf, _Inout_ uint32_t *size)');
     const DwmGetWindowAttribute = dwm.func('long __stdcall DwmGetWindowAttribute(void *hwnd, uint32_t attr, _Out_ void *pv, uint32_t cb)');
     const WS_EX_TOOLWINDOW = 0x80;
     const WS_EX_TRANSPARENT = 0x20;
@@ -51,6 +72,32 @@ function loadApi(): Api | null {
     const cloak = Buffer.alloc(4);
     const cls = new Uint16Array(64);
     const addr = (h: any) => String(koffi.address(h));
+
+    const pidBuf = [0];
+    const pathBuf = new Uint16Array(520);
+    const titleBuf = new Uint16Array(160);
+    const exeOf = new Map<number, string>();
+    const frect = Buffer.alloc(16);
+    const exeName = (pid: number): string => {
+      const hit = exeOf.get(pid);
+      if (hit !== undefined) return hit;
+      let name = '';
+      const h = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, false, pid);
+      if (h) {
+        try {
+          const size = [pathBuf.length];
+          if (QueryFullProcessImageNameW(h, 0, pathBuf, size)) {
+            const full = String.fromCharCode(...pathBuf.subarray(0, size[0]));
+            name = (full.split(/[\\/]/).pop() ?? '').replace(/\.exe$/i, '').toLowerCase();
+          }
+        } finally {
+          CloseHandle(h);
+        }
+      }
+      if (exeOf.size > 200) exeOf.clear();
+      exeOf.set(pid, name);
+      return name;
+    };
 
     let cb: any = null;
     // The callback is registered once, so it must write into the *current*
@@ -84,6 +131,28 @@ function loadApi(): Api | null {
           }, koffi.pointer(EnumProc));
         EnumWindows(cb, 0);
         return out;
+      },
+      moveCursor(x: number, y: number) {
+        SetCursorPos(Math.round(x), Math.round(y));
+      },
+      front() {
+        const h = GetForegroundWindow();
+        if (!h) return null;
+        if (DwmGetWindowAttribute(h, 9, frect, 16) !== 0) return null;
+        const n = GetClassNameW(h, cls, 64);
+        const c = n > 0 ? String.fromCharCode(...cls.subarray(0, n)) : '';
+        GetWindowThreadProcessId(h, pidBuf);
+        const tl = GetWindowTextW(h, titleBuf, titleBuf.length);
+        return {
+          id: addr(h),
+          l: frect.readInt32LE(0),
+          t: frect.readInt32LE(4),
+          r: frect.readInt32LE(8),
+          b: frect.readInt32LE(12),
+          exe: pidBuf[0] ? exeName(pidBuf[0]) : '',
+          cls: c,
+          title: tl > 0 ? String.fromCharCode(...titleBuf.subarray(0, tl)) : '',
+        };
       },
     };
   } catch (e) {
@@ -141,6 +210,57 @@ export class Desk {
   private lastIdle = -1;
 
   constructor(private send: (s: DeskState) => void, private ownWindows: () => BrowserWindow[]) {}
+
+  /** The window in front right now (null off Windows or when unknown). */
+  front(): Front | null {
+    try {
+      return this.api?.front() ?? null;
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * The cat bats your mouse pointer: a small push (DIP), eased over ~130 ms.
+   * Gives up the moment you move the mouse yourself, or press a button.
+   */
+  nudgeCursor(dx: number, dy: number) {
+    if (!this.api || this.nudging) return;
+    const max = 60;
+    dx = Math.max(-max, Math.min(max, Number(dx) || 0));
+    dy = Math.max(-max, Math.min(max, Number(dy) || 0));
+    if (Math.abs(dx) + Math.abs(dy) < 2) return;
+    const start = screen.getCursorScreenPoint();
+    this.nudging = true;
+    let last = start;
+    let i = 0;
+    const steps = 8;
+    const step = () => {
+      const now = screen.getCursorScreenPoint();
+      // the person moved it: hands off
+      if (Math.abs(now.x - last.x) > 3 || Math.abs(now.y - last.y) > 3 || i >= steps) {
+        this.nudging = false;
+        return;
+      }
+      i++;
+      const k = 1 - Math.pow(1 - i / steps, 3);
+      const p = { x: Math.round(start.x + dx * k), y: Math.round(start.y + dy * k) };
+      try {
+        const phys = screen.dipToScreenPoint(p);
+        this.api!.moveCursor(phys.x, phys.y);
+      } catch {
+        this.nudging = false;
+        return;
+      }
+      last = p;
+      setTimeout(step, 16);
+    };
+    step();
+  }
+  private nudging = false;
+
+  ownHandles(): Set<string> {
+    return this.ownIds();
+  }
 
   /** What the last poll saw, for tests and debugging. */
   debug: { api: boolean; raw: number; own: number; error?: string; wins?: any[] } = { api: false, raw: 0, own: 0 };

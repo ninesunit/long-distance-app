@@ -18,6 +18,30 @@ import { ld, sendLive } from '../../lib/api';
 import { play, trollMeow } from '../../lib/sfx';
 import { PetSim, type ToyView, type LedgeView, type CursorView } from './sim';
 import { Particles } from './fx';
+import { ACTIVITY_THOUGHTS, drawBottle, drawLeaf, drawParcel, drawPaw, drawPopcorn } from './life';
+import { hourIn } from '../../lib/couple';
+import { todayKey } from '../../lib/time';
+
+/** What the computer is doing, from the main process (see main/sense.ts). */
+export interface SenseInfo {
+  full: boolean;
+  fullHere: boolean;
+  kind: string;
+  mic: boolean;
+  cpu: number;
+  t: number;
+}
+export type Activity = 'gaming' | 'watching' | 'call' | null;
+
+interface Parcel {
+  name: string;
+  path: string;
+  x: number;
+  h: number; // px above the ground
+  at: number;
+  landed: boolean;
+  box: { x: number; y: number; w: number; h: number } | null;
+}
 
 export interface ScreenInfo {
   bounds: { x: number; y: number; width: number; height: number };
@@ -100,7 +124,11 @@ export interface EngineCallbacks {
   /** Its favourite person changed (deviceId). */
   favourite?: (who: string) => void;
   /** A nudge happened (for a toast). */
-  nudged?: (kind: 'break' | 'letter' | 'arrive') => void;
+  nudged?: (kind: 'break' | 'letter' | 'arrive' | 'breakBoth' | 'late') => void;
+  /** What you are up to changed (only used when sharing it is switched on). */
+  activity?: (a: Activity) => void;
+  /** A download arrived and the cat brought it (for a toast). */
+  download?: (name: string) => void;
 }
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -227,8 +255,33 @@ export class OverlayEngine {
   private glowT = 0;
   private boxToyHidden: string | null = null;
   private lastLevel = 1;
+  /** What the computer is doing right now. */
+  /** Fitting in around the computer (Settings): on unless switched off. */
+  deskLife = true;
+  sense: SenseInfo = { full: false, fullHere: false, kind: 'other', mic: false, cpu: 0, t: 0 };
+  private battery: { level: number; charging: boolean; since: number } | null = null;
+  private hotSince = 0;
+  private lastQuiet: string | null = null;
+  /** The partner has something fullscreen or is in a call (the cat will not wander over). */
+  private partnerQuiet = false;
+  private partnerBusy = { secs: 0, at: 0 };
+  /** What the partner is up to, if they share it. */
+  partnerActivity: Activity = null;
+  partnerTz: string | undefined;
+  private parcels: Parcel[] = [];
+  private bottleUntil = 0;
+  private lastSharedBreak = Number(localStorage.getItem('ld-shared-break')) || 0;
+  private jitter = { dir: 0, flips: [] as number[], lastX: 0 };
+  private greeted = false;
+  /** Pressed right up against the inside of your screen. */
+  private glass: { t0: number; cx0: number; gy0: number; booped: boolean; face: { x: number; y: number; w: number; h: number } | null; nose: { x: number; y: number }; pp: number; paws: { x: number; y: number }[]; tapped: number; meowed: boolean } | null = null;
+  private smudges: { x: number; y: number; p: number; at: number; nose?: boolean }[] = [];
+  private nextGlass = Number(localStorage.getItem('ld-glass-at')) || Date.now() + rnd(40, 90) * 60_000;
+  private longAway = false;
+  private lastPaw = 0;
+  private lockedAt = 0;
 
-  constructor(private canvas: HTMLCanvasElement, private cb: EngineCallbacks) {
+  constructor(private canvas: HTMLCanvasElement, public cb: EngineCallbacks) {
     this.ctx = canvas.getContext('2d')!;
     this.offCtx = this.off.getContext('2d')!;
     this.off.width = 96 * SUPER;
@@ -258,6 +311,11 @@ export class OverlayEngine {
       traits: () => traitsOf(this.pet),
       routine: () => this.routine.view(),
       busy: () => this.routine.busy(),
+      quiet: () => this.quiet(),
+      lowPower: () => !!this.battery && !this.battery.charging && this.battery.level < 0.2,
+      warmPC: () => !!this.hotSince && Date.now() - this.hotSince > 60_000,
+      trust: () => this.trust(),
+      pawCursor: (dir) => this.pawCursor(dir),
       grow: (meals) => this.grow(meals),
       musicOn: () => this.musicOn,
       sound: (id) => this.sound(id),
@@ -275,7 +333,7 @@ export class OverlayEngine {
         this.sleeping = on;
         this.dirtyNeeds++;
       },
-      canVisit: () => this.connected && !!this.partnerId && Date.now() > this.refuseUntil,
+      canVisit: () => this.connected && !!this.partnerId && Date.now() > this.refuseUntil && !this.quiet() && !this.partnerQuiet,
       habits: () => this.habits,
       learn: (kind, arg) => this.learn(kind, arg),
       spawnToy: (kind, x) => this.spawnToyAt(kind, x),
@@ -292,6 +350,395 @@ export class OverlayEngine {
     });
     this.resize();
     this.raf = requestAnimationFrame(this.tick);
+    this.watchBattery();
+  }
+
+  // ---------------------------------------------------------------------------
+  // the computer around it
+  // ---------------------------------------------------------------------------
+
+  /** Quiet please: fullscreen on this screen (a film is 'watch'), or a call. */
+  quiet(): 'full' | 'watch' | 'call' | null {
+    const s = this.sense;
+    if (!this.deskLife) return null;
+    if (Date.now() - s.t > 30_000 && s.t) return null; // stale: main stopped telling us
+    if (s.fullHere) return s.kind === 'video' ? 'watch' : 'full';
+    if (s.mic) return 'call';
+    return null;
+  }
+
+  /** What to tell the partner you are up to (only if sharing is on). */
+  activity(): Activity {
+    const s = this.sense;
+    if (s.mic || s.kind === 'call') return 'call';
+    if (s.kind === 'game' || (s.full && s.kind === 'other')) return 'gaming';
+    if (s.full && s.kind === 'video') return 'watching';
+    return null;
+  }
+
+  setSense(s: SenseInfo) {
+    const before = this.activity();
+    this.sense = s;
+    // the computer working hard for a while: somewhere warm to sprawl
+    if (s.cpu > 0.7) this.hotSince ||= Date.now();
+    else if (s.cpu < 0.5) this.hotSince = 0;
+    const q = this.quiet();
+    if (q !== this.lastQuiet) {
+      this.lastQuiet = q;
+      if (q) this.sim.hush();
+      this.lastAttnSend = 0; // tell the partner straight away
+    }
+    const after = this.activity();
+    if (after !== before) this.cb.activity?.(after);
+  }
+
+  /** How much it trusts you: a new cat is shy, a well-loved one is close. */
+  trust(): 0 | 1 | 2 {
+    const lvl = level(petXp(this.pet));
+    const since = this.pet.adoptedAt ?? this.pet.born ?? Date.now();
+    const days = (Date.now() - since) / 86_400_000;
+    if (lvl >= 8 || days >= 14) return 2;
+    if (lvl >= 3 || days >= 2) return 1;
+    return 0;
+  }
+
+  private watchBattery() {
+    const nav = navigator as any;
+    if (typeof nav.getBattery !== 'function') return;
+    nav
+      .getBattery()
+      .then((b: any) => {
+        // a desktop reports "charging, full": that is no battery to worry about
+        const read = () => {
+          const was = this.battery;
+          const now = { level: Number(b.level) || 1, charging: !!b.charging, since: was && was.charging === !!b.charging ? was.since : Date.now() };
+          this.battery = now;
+          // plugged back in after a while on battery: a little spark of energy
+          if (was && !was.charging && now.charging && Date.now() - was.since > 120_000) this.spark();
+        };
+        read();
+        b.addEventListener?.('chargingchange', read);
+        b.addEventListener?.('levelchange', read);
+      })
+      .catch(() => {});
+  }
+
+  /** Plugged in: zap, and a happy wiggle. */
+  private spark() {
+    if (!this.hasCat || !this.catVisible || this.sim.gone) return;
+    this.fx.emit('sparkle', this.view.x, this.groundY - this.view.y - 24 * this.S, 14, { spread: 1.8 });
+    if (!this.quiet()) this.sim.react('boop');
+    this.feed({ energy: 6 }, 1);
+  }
+
+  /** A new file in Downloads: a parcel floats down and the cat brings it to you. */
+  download(d: { name: string; path: string; size: number }) {
+    if (!this.deskLife) return;
+    if (this.parcels.length >= 3) this.parcels.shift();
+    const c = this.cursor;
+    const m = 70 * this.S;
+    const x = Math.max(m, Math.min(this.W - m, c && performance.now() - c.t < 30_000 ? c.x + rnd(-60, 60) : this.W * rnd(0.3, 0.7)));
+    this.parcels.push({ name: d.name, path: d.path, x, h: this.groundY + 40, at: performance.now(), landed: false, box: null });
+    if (!this.quiet()) this.cb.download?.(d.name);
+  }
+
+  private tickParcels(dt: number) {
+    const now = performance.now();
+    for (const p of this.parcels) {
+      if (!p.landed) {
+        p.h -= dt * 150 * (this.S / 1.4);
+        const floor = this.surfaceUnder(p.x, p.h);
+        if (p.h <= floor) {
+          p.h = floor;
+          p.landed = true;
+          this.fx.emit('dust', p.x, this.groundY - floor - 2, 5);
+          // the cat trots over to show you what came
+          if (this.hasCat && this.catVisible && !this.quiet()) this.sim.present(p.x + (p.x > this.view.x ? -1 : 1) * 46 * this.S);
+        }
+      }
+    }
+    // left alone for a few minutes: it goes away again (the file is still in Downloads)
+    this.parcels = this.parcels.filter((p) => now - p.at < 4 * 60_000);
+  }
+
+  private parcelAt(x: number, y: number): Parcel | null {
+    for (const p of this.parcels) {
+      const b = p.box;
+      if (b && x > b.x - 4 && x < b.x + b.w + 4 && y > b.y - 4 && y < b.y + b.h + 4) return p;
+    }
+    return null;
+  }
+
+  private drawParcels(t: number) {
+    const ctx = this.ctx;
+    const px = Math.max(2, Math.round(this.S * 1.2));
+    for (const p of this.parcels) {
+      const age = (performance.now() - p.at) / 1000;
+      const fade = Math.min(1, (4 * 60 - age) / 3);
+      ctx.globalAlpha = Math.max(0, fade);
+      p.box = drawParcel(ctx, p.x, this.groundY - p.h, px, !p.landed, Math.sin(t * 2.2) * 0.12);
+      ctx.globalAlpha = 1;
+      if (p.landed && (age < 9 || this.hoverParcel === p)) {
+        const name = p.name.length > 26 ? p.name.slice(0, 23) + '...' : p.name;
+        this.drawTag(this.hoverParcel === p ? `${name}: click to show it` : name, p.x, p.box.y - 8 * this.S, 0);
+      }
+    }
+  }
+  private hoverParcel: Parcel | null = null;
+
+  // ---------------------------------------------------------------------------
+  // behind the glass: it comes right up to the screen and presses its face on it
+  // ---------------------------------------------------------------------------
+
+  static GLASS_IN = 0.9;
+  static GLASS_HOLD = 3.6;
+  static GLASS_END = 4.6;
+
+  glassPress(): boolean {
+    if (this.glass || !this.hasCat || !this.catVisible || this.sim.gone || this.drag || this.care.tool || this.scareT >= 0 || this.quiet()) return false;
+    if (this.view.y > 4) return false; // only from the ground (the taskbar), it walks up to the glass from there
+    if (!this.sim.holdStill(OverlayEngine.GLASS_END + 0.6)) return false;
+    this.glass = { t0: performance.now(), cx0: this.view.x, gy0: this.groundY - this.view.y, booped: false, face: null, nose: { x: 0, y: 0 }, pp: 2, paws: [], tapped: 0, meowed: false };
+    this.remember('first:glass', 'Pressed its nose right up against the inside of the screen', 'cat');
+    return true;
+  }
+
+  private glassK(): number {
+    return this.glass ? (performance.now() - this.glass.t0) / 1000 : 0;
+  }
+
+  /** Tick the glass press (sounds, paws leaving smudges, the end). */
+  private tickGlass() {
+    const g = this.glass;
+    if (!g) return;
+    const k = this.glassK();
+    const { GLASS_IN, GLASS_HOLD, GLASS_END } = OverlayEngine;
+    // something pulled it away (the laser, a call over): stop drawing it up close
+    if (this.sim.mode !== 'sit' || this.sim.gone) {
+      this.glass = null;
+      return;
+    }
+    // paws touch the glass: tap, tap
+    if (g.tapped === 0 && k > GLASS_IN + 0.05) {
+      g.tapped = 1;
+      play('boop', 0);
+    }
+    if (g.tapped === 1 && k > GLASS_IN + 0.22) {
+      g.tapped = 2;
+      play('boop', 0);
+    }
+    if (!g.meowed && k > GLASS_IN + 1.6 && !g.booped) {
+      g.meowed = true;
+      this.meowUntil = performance.now() + 420;
+      play('meow', 0, 'small');
+    }
+    // letting go: the paws (and its nose) leave smudges on the glass
+    if (k > GLASS_HOLD && g.paws.length) {
+      const p = g.pp;
+      for (const q of g.paws) this.smudges.push({ x: q.x, y: q.y, p, at: performance.now() });
+      if (g.face) this.smudges.push({ x: g.nose.x, y: g.nose.y, p: p * 0.6, at: performance.now(), nose: true });
+      g.paws = [];
+      if (this.smudges.length > 12) this.smudges.splice(0, this.smudges.length - 12);
+    }
+    if (k > GLASS_END) {
+      this.glass = null;
+      this.sim.holdStill(rnd(1.5, 3));
+    }
+  }
+
+  /** Clicked its nose through the glass: a startled blink, hearts, and it backs off. */
+  private boopGlass(x: number, y: number) {
+    const g = this.glass;
+    if (!g || g.booped) return;
+    g.booped = true;
+    this.fx.emit('heart', x, y, 5, { spread: 1.2 });
+    play('boop');
+    this.feed({ happiness: 6 }, 3);
+    this.remember('first:glassboop', 'Got booped on the nose, right through the screen', 'heart');
+    const k = this.glassK();
+    if (k < OverlayEngine.GLASS_HOLD - 0.5) g.t0 = performance.now() - (OverlayEngine.GLASS_HOLD - 0.5) * 1000;
+  }
+
+  private drawSmudges() {
+    if (!this.smudges.length) return;
+    const ctx = this.ctx;
+    const now = performance.now();
+    this.smudges = this.smudges.filter((m) => now - m.at < 30_000);
+    for (const m of this.smudges) {
+      const a = Math.max(0, 1 - (now - m.at) / 30_000);
+      ctx.globalAlpha = 0.22 * a;
+      if (m.nose) {
+        const g = ctx.createRadialGradient(m.x, m.y, 1, m.x, m.y, m.p * 6);
+        g.addColorStop(0, 'rgba(255,255,255,1)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(m.x - m.p * 6, m.y - m.p * 6, m.p * 12, m.p * 12);
+      } else drawPaw(ctx, m.x, m.y, m.p, true);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** The cat up against the glass, drawn instead of the usual one. */
+  private drawGlass(s: PetSnap, t: number) {
+    const g = this.glass!;
+    const k = this.glassK();
+    const { GLASS_IN, GLASS_HOLD, GLASS_END } = OverlayEngine;
+    const ctx = this.ctx;
+    const easeOut = (x: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
+    const easeIn = (x: number) => Math.pow(Math.max(0, Math.min(1, x)), 2);
+    const m = k < GLASS_IN ? easeOut(k / GLASS_IN) : k < GLASS_HOLD ? 1 : 1 - easeIn((k - GLASS_HOLD) / (GLASS_END - GLASS_HOLD));
+    const pressed = k >= GLASS_IN && k < GLASS_HOLD;
+    // blink once, look happy at the end
+    let pose = 'sit';
+    if ((k > GLASS_IN + 1.0 && k < GLASS_IN + 1.13) || (g.booped && k < GLASS_HOLD)) pose = 'sit_blink';
+    const nc = this.natCtx;
+    nc.setTransform(1, 0, 0, 1, 0, 0);
+    nc.clearRect(0, 0, this.nat.width, this.nat.height);
+    const look = this.catLook(pose, { ...s, mode: 'sit', pose, flip: false, rot: 0 }, t);
+    const a = drawCat(nc, pose, this.worn(), this.pet.breed, look);
+    const footY = a.foot + 1;
+    const small = this.S * (a.scale ?? 1);
+    const bodyH = footY - a.box.y0;
+    const big = (this.H * 0.56) / bodyH;
+    const sc = small + (big - small) * m;
+    // from where it sat to the middle of the screen, a little above
+    const tx = Math.max(this.W * 0.25, Math.min(this.W * 0.75, g.cx0));
+    const ty = this.H * 0.5 + (bodyH * big) * 0.42;
+    const cx = g.cx0 + (tx - g.cx0) * m;
+    const gy = g.gy0 + (ty - g.gy0) * m;
+    // the room dims a touch and a sheen of glass shows, so it reads as "inside"
+    if (m > 0.01) {
+      ctx.fillStyle = `rgba(24, 10, 34, ${0.16 * m})`;
+      ctx.fillRect(0, 0, this.W, this.H);
+    }
+    // squish against the glass on contact, then stay pressed
+    const hit = pressed ? Math.max(0, 1 - (k - GLASS_IN) / 0.3) : 0;
+    const sx = 1 + (pressed ? 0.03 + 0.06 * hit : 0);
+    const sy = 1 - (pressed ? 0.02 + 0.05 * hit : 0);
+    const breathe = 1 + 0.012 * Math.sin(t * 3.2);
+    ctx.save();
+    ctx.translate(cx, gy);
+    ctx.scale(sc * sx * breathe, sc * sy / breathe);
+    ctx.imageSmoothingEnabled = false; // crisp big pixels
+    ctx.drawImage(this.nat, -Math.round(a.w / 2), -footY);
+    ctx.restore();
+    const fx = cx + (a.face[0] - a.w / 2) * sc * sx;
+    const fy = gy - (footY - a.face[1]) * sc * sy;
+    const w = (a.box.x1 - a.box.x0) * sc;
+    g.face = { x: cx - w / 2, y: gy - bodyH * sc, w, h: bodyH * sc };
+    g.nose = { x: fx, y: fy + sc * 2.2 };
+    if (pressed) {
+      // a squashed pink nose and a puff of breath fogging the glass
+      const pz = sc;
+      ctx.fillStyle = 'rgba(246, 168, 191, 0.75)';
+      ctx.beginPath();
+      ctx.ellipse(fx, fy + pz * 2.2, pz * 2.2, pz * 1.0, 0, 0, Math.PI * 2);
+      ctx.fill();
+      const fogA = 0.22 + 0.12 * Math.sin(t * 3.2);
+      const fog = ctx.createRadialGradient(fx, fy + pz * 4.5, 2, fx, fy + pz * 4.5, pz * 9);
+      fog.addColorStop(0, `rgba(255,255,255,${fogA})`);
+      fog.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = fog;
+      ctx.fillRect(fx - pz * 9, fy - pz * 6, pz * 18, pz * 18);
+      // paws up on the glass
+      if (k > GLASS_IN + 0.05) {
+        const pp = Math.max(2, sc * 0.95);
+        const lift = Math.max(0, 1 - (k - GLASS_IN - 0.05) / 0.12);
+        const paws = [
+          { x: fx - pz * 8, y: fy + pz * 14 + lift * pz * 4 },
+          ...(k > GLASS_IN + 0.22 ? [{ x: fx + pz * 8, y: fy + pz * 14 + Math.max(0, 1 - (k - GLASS_IN - 0.22) / 0.12) * pz * 4 }] : []),
+        ];
+        for (const q of paws) drawPaw(ctx, q.x, q.y, pp);
+        g.paws = paws;
+        g.pp = pp;
+      }
+      // glass sheen
+      const sh = ctx.createLinearGradient(0, 0, this.W, this.H);
+      sh.addColorStop(0.3, 'rgba(255,255,255,0)');
+      sh.addColorStop(0.42, 'rgba(255,255,255,0.07)');
+      sh.addColorStop(0.5, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sh;
+      ctx.fillRect(0, 0, this.W, this.H);
+    }
+    this.catBox = { x: -999, y: -999, w: 0, h: 0 };
+  }
+
+  /** It pounced at your pointer: now and then it really does bat it across the screen. */
+  private pawCursor(dir: 1 | -1) {
+    if (!this.deskLife || this.quiet() || this.drag || this.care.tool || this.glass) return;
+    if (Date.now() - this.lastPaw < 12 * 60_000) return;
+    const c = this.cursor;
+    if (!c || performance.now() - c.movedAt < 2500 || this.idleSecs < 2) return; // only a resting pointer, never mid-use
+    if (Math.random() > 0.55) return;
+    this.lastPaw = Date.now();
+    setTimeout(() => {
+      const c2 = this.cursor;
+      if (!c2 || performance.now() - c2.movedAt < 2000) return; // you grabbed the mouse in the meantime
+      (ld as any).nudgeCursor?.(dir * rnd(30, 46), rnd(-12, 2));
+      this.remember('first:paw', 'Batted your mouse pointer across the screen', 'paw');
+    }, 430);
+  }
+
+  /** The computer was locked or asleep: it naps, and wakes when you are back. */
+  power(ev: string) {
+    if (ev === 'lock-screen' || ev === 'suspend') {
+      this.lockedAt = Date.now();
+      if (this.hasCat && this.catVisible && !this.sim.gone) this.sim.napNow();
+      return;
+    }
+    const away = this.lockedAt ? Date.now() - this.lockedAt : 0;
+    this.lockedAt = 0;
+    if (away < 60_000 || !this.hasCat || !this.catVisible) return;
+    // back! a stretch, then right up to the glass to see you
+    setTimeout(() => this.glassPress(), 1800);
+  }
+
+  /** Late at night for both of you: the cat yawns at both screens. */
+  private checkLate() {
+    if (!this.partnerId || !this.connected || this.quiet()) return;
+    const mine = new Date().getHours();
+    const theirs = hourIn(this.partnerTz);
+    const late = (h: number) => h >= 0 && h < 4;
+    if (!late(mine) || !late(theirs)) return;
+    const p = this.partnerIdle;
+    if (Date.now() - p.at > 60_000 || p.idle > 120 || this.idleSecs > 120) return;
+    const key = todayKey();
+    if (localStorage.getItem('ld-late') === key) return;
+    localStorage.setItem('ld-late', key);
+    if (this.hasCat && this.catVisible) this.sim.nudge('break', this.cursor?.x ?? this.W / 2);
+    this.cb.nudged?.('late');
+  }
+
+  /** You have both been at it for 90 minutes: a break together. */
+  private checkSharedBreak() {
+    if (!this.partnerId || !this.connected || this.quiet() || this.focus) return;
+    const mine = this.routine.busy();
+    const pb = this.partnerBusy;
+    if (mine < 90 * 60 || Date.now() - pb.at > 60_000 || pb.secs < 90 * 60) return;
+    if (Date.now() - this.lastSharedBreak < 3 * 3_600_000) return;
+    this.lastSharedBreak = Date.now();
+    this.lastBreak = Date.now();
+    localStorage.setItem('ld-shared-break', String(this.lastSharedBreak));
+    this.bottleUntil = Date.now() + 25_000;
+    if (this.hasCat && this.catVisible) this.sim.nudge('break', this.W / 2);
+    this.cb.nudged?.('breakBoth');
+  }
+
+  /** Small wiggles of the mouse: something interesting to look at. */
+  private trackJitter(x: number) {
+    const j = this.jitter;
+    const dx = x - j.lastX;
+    j.lastX = x;
+    if (Math.abs(dx) < 2 || Math.abs(dx) > 60) return;
+    const now = performance.now();
+    const d = Math.sign(dx);
+    if (j.dir && d !== j.dir) j.flips.push(now);
+    j.dir = d;
+    j.flips = j.flips.filter((t) => now - t < 1100);
+    if (j.flips.length >= 6) {
+      j.flips = [];
+      if (this.hasCat && this.catVisible && Math.abs(x - this.view.x) < 520 * (this.S / 1.4)) this.sim.perk(x);
+    }
   }
 
   destroy() {
@@ -426,7 +873,7 @@ export class OverlayEngine {
    * at their computer, and more the longer it has been left alone here.
    */
   private wanderWish(): number {
-    if (!this.connected || !this.partnerId || this.focus || this.mailTrip || this.carrying) return 0;
+    if (!this.connected || !this.partnerId || this.focus || this.mailTrip || this.carrying || this.partnerQuiet || this.quiet()) return 0;
     const p = this.partnerIdle;
     const theirIdle = Date.now() - p.at < 60_000 ? p.idle + (Date.now() - p.at) / 1000 : Infinity;
     if (theirIdle > 180) return 0; // nobody there either: it stays and naps
@@ -445,7 +892,7 @@ export class OverlayEngine {
     if (!this.connected || !this.partnerId || now - this.lastAttnSend < 15_000) return;
     this.lastAttnSend = now;
     const idle = this.idleSecs;
-    sendLive({ t: 'attn', by: this.me, idle: Math.round(idle) });
+    sendLive({ t: 'attn', by: this.me, idle: Math.round(idle), q: !!this.quiet(), busy: Math.round(this.routine.busy()) });
   }
 
   /** A window top edge right under the carried cat's feet (or a little below). */
@@ -780,6 +1227,7 @@ export class OverlayEngine {
   }
 
   private sound(id: string) {
+    if (this.quiet()) return; // not a peep during a game, a film or a call
     switch (id) {
       case 'meow':
         return play('meow', 300);
@@ -849,6 +1297,11 @@ export class OverlayEngine {
         break;
       case 'attn':
         this.partnerIdle = { idle: m.idle, at: Date.now() };
+        this.partnerQuiet = !!m.q;
+        this.partnerBusy = { secs: m.busy ?? 0, at: Date.now() };
+        break;
+      case 'blink':
+        if (m.by !== this.me) this.blinkFrom();
         break;
       case 'scare':
         if (m.by !== this.me) this.scare();
@@ -876,6 +1329,8 @@ export class OverlayEngine {
       case 'tap':
         this.credit(m.by, 1);
         this.applyTap(m.kind);
+        // their boop reaches the cat here: it comes up to the glass, looking for them
+        if (m.kind === 'boop' && Math.random() < 0.4) setTimeout(() => this.glassPress(), 900);
         break;
       case 'hold':
         this.partnerHold = m.on;
@@ -1243,7 +1698,14 @@ export class OverlayEngine {
     const f = this.myFlag ?? this.partnerFlag;
     if (this.focus || f === 'studying') return 'glasses';
     if (f === 'gaming') return 'headphones';
-    return this.pet.accessory;
+    if (this.pet.accessory) return this.pet.accessory;
+    // dressed for what you are doing: reading glasses while you code or read,
+    // a nightcap for a nap in the small hours
+    const m = this.sim.mode;
+    const h = new Date().getHours();
+    if ((m === 'sleep' || m === 'nap') && h >= 0 && h < 5) return 'beanie';
+    if (this.deskLife && ['code', 'read', 'office'].includes(this.sense.kind) && this.idleSecs < 120 && ['sit', 'loaf', 'idle', 'groom', 'focus'].includes(m)) return 'glasses';
+    return null;
   }
 
   /** The cursor resting still near its face is a slow blink from you: it may blink back. */
@@ -1256,8 +1718,18 @@ export class OverlayEngine {
     if (!f || Math.hypot(c.x - f.x, c.y - f.y) > 46 * this.S) return;
     if (!this.sim.slowBlink()) return;
     this.fx.emit('heart', f.x, f.y - 14 * this.S, 3, { spread: 0.8 });
+    // the love goes over to the other screen too
+    if (this.connected && this.partnerId) sendLive({ t: 'blink', by: this.me });
     this.remember('first:blink', 'Slow-blinked back at you (that is cat for I love you)', 'heart');
     this.feed({ happiness: 5 }, 2);
+  }
+
+  /** They slow-blinked at the cat over there: a few hearts drift in from their side. */
+  private blinkFrom() {
+    const side = this.partnerEdge();
+    const x = side === 'left' ? 24 * this.S : this.W - 24 * this.S;
+    const y = this.groundY - 120 * this.S;
+    for (let i = 0; i < 4; i++) setTimeout(() => this.fx.emit('heart', x, y - i * 22 * this.S, 2, { spread: 1.2 }), i * 260);
   }
 
   private get idleSecs() {
@@ -1272,9 +1744,30 @@ export class OverlayEngine {
     const mode = this.sim.mode;
     if (this.hasCat && this.catVisible && !this.sim.gone && idle < 60 && now > this.giftAt && !['sleep', 'nap', 'loaf', 'held', 'fall', 'jump', 'leave', 'focus'].includes(mode))
       this.findGift();
-    if (now - this.activeSince > 2 * 3_600_000 && now - this.lastBreak > 2 * 3_600_000 && !this.focus) {
+    if (now - this.activeSince > 90 * 60_000 && now - this.lastBreak > 90 * 60_000 && !this.focus && !this.quiet()) {
       this.lastBreak = now;
+      this.bottleUntil = now + 25_000;
       this.nudge('break');
+    }
+    if (Math.floor(now / 30_000) !== Math.floor((now - 1000) / 30_000)) {
+      this.checkLate();
+      this.checkSharedBreak();
+    }
+    // back after a good while away: it comes right up to the glass to see you
+    if (idle > 600) this.longAway = true;
+    else if (this.longAway && idle < 2) {
+      this.longAway = false;
+      if (this.trust() > 0 && Math.random() < 0.6) setTimeout(() => this.glassPress(), 1600);
+    }
+    // and every few hours, just because
+    if (now > this.nextGlass && idle < 20 && this.cursor && performance.now() - this.cursor.movedAt < 15_000) {
+      this.nextGlass = now + (this.glassPress() ? rnd(2, 4) * 3_600_000 : 5 * 60_000);
+      localStorage.setItem('ld-glass-at', String(this.nextGlass));
+    }
+    // a cat that knows you well comes to say hello when the computer starts
+    if (!this.greeted && this.petRecSeen && now - this.startedAt > 4000) {
+      this.greeted = true;
+      if (this.trust() === 2 && idle < 30 && !this.quiet() && !this.sim.gone) this.sim.greet();
     }
   }
 
@@ -1307,6 +1800,12 @@ export class OverlayEngine {
     if (this.scareT >= 0) return true; // the scare swallows the mouse
     if (this.planeAt(x, y)) return true;
     this.trackCursor(x, y);
+    this.trackJitter(x);
+    const pc = this.parcelAt(x, y);
+    this.hoverParcel = pc;
+    if (pc) return true;
+    const gf = this.glass?.face;
+    if (gf && x > gf.x && x < gf.x + gf.w && y > gf.y && y < gf.y + gf.h && this.glassK() > OverlayEngine.GLASS_IN) return true;
     this.care.pointerMove(x, y);
     if (this.care.capturing) return true;
     if (this.drag) {
@@ -1367,6 +1866,8 @@ export class OverlayEngine {
       this.hoverCat = overCat;
       this.cb.catHover(overCat ? { x: this.view.x, y: this.catBox.y, name: this.pet.name } : null);
     }
+    // a fullscreen game or film: never catch the mouse by accident
+    if (this.sense.fullHere && !this.care.tool) return false;
     return overCat || !!this.hitToy(x, y) || this.hitSign(x, y) || !!this.care.overBowl(x, y);
   }
 
@@ -1379,6 +1880,19 @@ export class OverlayEngine {
     const slow = (this.cursor?.speed ?? 0) < 1100;
     const dx = x - st.lastX;
     st.lastX = x;
+    // a fast scrub back and forth: ruffled fur
+    if (!slow && Math.abs(dx) > 4) {
+      const d = Math.sign(dx);
+      if (this.scrub.dir && d !== this.scrub.dir) this.scrub.flips.push(now);
+      this.scrub.dir = d;
+      this.scrub.flips = this.scrub.flips.filter((t) => now - t < 1200);
+      if (this.scrub.flips.length >= 4) {
+        this.scrub.flips = [];
+        this.sim.ruffle();
+        for (let i = 0; i < 6; i++) this.fx.emit('dust', b.x + Math.random() * b.w, b.y + Math.random() * b.h * 0.6, 1, { spread: 1.4 });
+      }
+      return;
+    }
     if (!onHead || !slow || Math.abs(dx) < 1) return;
     const dir = Math.sign(dx);
     if (st.dir && dir !== st.dir) st.flips.push(now);
@@ -1389,6 +1903,8 @@ export class OverlayEngine {
       if (Math.random() < 0.3) this.fx.emit('heart', this.view.x + rnd(-14, 14) * this.S, b.y + 4, 1, { spread: 0.6 });
     }
   }
+
+  private scrub = { dir: 0, flips: [] as number[] };
 
   /** Throw speed from the drag's recent pointer samples (pass them in once the drag has ended). */
   private velocity(hist?: { x: number; y: number; t: number }[]) {
@@ -1425,6 +1941,20 @@ export class OverlayEngine {
 
   pointerDown(x: number, y: number, button: number) {
     if (this.care.pointerDown(x, y, button)) return;
+    const gf = this.glass?.face;
+    if (gf && x > gf.x && x < gf.x + gf.w && y > gf.y && y < gf.y + gf.h) {
+      this.boopGlass(x, y);
+      return;
+    }
+    const pc = this.parcelAt(x, y);
+    if (pc) {
+      this.parcels = this.parcels.filter((q) => q !== pc);
+      this.hoverParcel = null;
+      this.fx.emit('sparkle', pc.x, this.groundY - pc.h - 10 * this.S, 8, { spread: 1.4 });
+      play('pop');
+      if (button !== 2) ld.showDownload(pc.path);
+      return;
+    }
     const pl = this.planeAt(x, y);
     if (pl) {
       pl.open = true;
@@ -1488,6 +2018,16 @@ export class OverlayEngine {
           this.sim.batCursor(x);
           return;
         }
+        // right on the nose: a sneeze, or a nibble
+        const f = this.faceAt;
+        if (f && Math.hypot(x - f.x, y - f.y) < 9 * this.S) {
+          const r = this.sim.poke();
+          if (r) {
+            if (r === 'nibble') this.fx.emit('heart', f.x, f.y - 6 * this.S, 1, { spread: 0.5 });
+            this.remember('first:boop', 'Got booped on the nose', 'paw');
+            return;
+          }
+        }
         this.sim.pet();
         this.burst('heart', 6);
         play('heart', 200);
@@ -1543,6 +2083,11 @@ export class OverlayEngine {
         return;
       }
       ld.patch('toys', t.id, { x: Math.min(0.98, Math.max(0.02, x / this.W)) });
+      // a treat tossed up near the cat: it leaps and snatches it out of the air
+      if (['sushi', 'fish', 'cupcake'].includes(t.kind) && t.y > 40 * this.S && this.hasCat && this.catVisible && !this.quiet()) {
+        const speed = Math.hypot(v.vx, v.vy);
+        if (this.sim.catchToy(t.id, t.x, t.y, speed > 900)) this.remember('first:catch', 'Caught a treat in mid-air', 'star');
+      }
     }
   }
 
@@ -1676,6 +2221,8 @@ export class OverlayEngine {
     this.sendAttn();
     this.tickMail();
     this.updateToys(dt);
+    this.tickParcels(dt);
+    this.tickGlass();
     this.emitPoseFx(s, dt);
     this.fx.update(dt);
     this.draw(s, dt);
@@ -1791,6 +2338,7 @@ export class OverlayEngine {
     }
 
     this.drawMail(t);
+    if (this.parcels.length) this.drawParcels(t);
 
     // toys (behind the cat)
     const boxId = s.fx?.startsWith('box:') ? s.fx.slice(4) : '';
@@ -1807,7 +2355,8 @@ export class OverlayEngine {
     if (s.mode === 'zoomies' || s.mode === 'run') pose = pose.replace(/^walk\d?/, 'run');
     this.advanceWalk(pose, dt);
     if (!this.catVisible) this.catBox = { x: -999, y: -999, w: 0, h: 0 };
-    if (this.catVisible) {
+    if (this.glass && this.catVisible) this.drawGlass(s, t);
+    else if (this.catVisible) {
       const nc = this.natCtx;
       nc.setTransform(1, 0, 0, 1, 0, 0);
       nc.clearRect(0, 0, this.nat.width, this.nat.height);
@@ -1823,7 +2372,10 @@ export class OverlayEngine {
       const cx = this.view.x;
       const gy = this.groundY - this.view.y;
       ctx.save();
-      const onWall = Math.abs(s.rot) > 1;
+      // a fullscreen game: it keeps out of the way, faded
+      const faded = this.quiet() === 'full';
+      if (faded) ctx.globalAlpha = 0.55;
+      const onWall = Math.abs(s.rot) > 1 && !this.sim.catchingFlip;
       // breathing while it sits about
       // (breathing and body weight are drawn by the renderer itself)
       const bsx = s.sx;
@@ -1860,6 +2412,7 @@ export class OverlayEngine {
       ctx.drawImage(this.off, -Math.round(a.w / 2), -footY, this.off.width / SUPER, this.off.height / SUPER);
       ctx.imageSmoothingEnabled = false;
       ctx.restore();
+      if (this.sim.chute) drawLeaf(ctx, cx, gy - (footY - a.box.y0) * SK - 2 * S, Math.max(2, Math.round(S * 1.3)), s.rot * 0.6);
       if (s.mode !== 'held' && !onWall) this.drawCarry(a, cx, gy, footY, !!s.flip, bsx * (SK / S) * KX, bsy * (SK / S));
       this.faceAt = { x: cx + (a.face[0] - a.w / 2) * SK * KX * (s.flip ? -1 : 1), y: gy - (footY - a.face[1]) * SK };
       // clicks land on the cat itself, not its whole canvas
@@ -1889,6 +2442,11 @@ export class OverlayEngine {
         ctx.fillRect(this.catBox.x, this.catBox.y, this.catBox.w, this.catBox.h);
       }
       this.drawMood(s.mood, cx + (s.flip ? -1 : 1) * 10 * S, gy - h - 6, t);
+      // what the partner is up to (if they share it), now and then
+      const act = this.partnerActivity;
+      if (act && !s.mood && !this.drag && t % 40 < 6 && this.partnerId) {
+        this.drawThought(act === 'gaming' ? 'game' : act === 'watching' ? 'film' : 'call', cx + (s.flip ? -1 : 1) * 10 * S, gy - h - 6, t);
+      }
     }
 
     // holding hands
@@ -1917,6 +2475,7 @@ export class OverlayEngine {
     this.care.drawOnCat(ctx);
     this.care.drawBits(ctx);
     this.fx.draw(ctx, S / 2);
+    this.drawSmudges();
     this.drawLaser(ctx, t);
     this.care.drawTool(ctx, t);
     if (this.scareT >= 0) this.drawScare(ctx, dt);
@@ -2292,6 +2851,7 @@ export class OverlayEngine {
   // ---- care ---------------------------------------------------------------
 
   setTool(k: ToolKind | null) {
+    if ((k === 'treat' || k === 'wand') && this.hasCat && this.catVisible && this.cursor) this.sim.perk(this.cursor.x);
     this.care.setTool(this.care.tool === k ? null : k);
   }
 
@@ -2593,7 +3153,7 @@ export class OverlayEngine {
 
   /** A soft thought cloud with a tiny picture: what the cat is dreaming about. */
   private drawThought(what: string, x: number, y: number, t: number) {
-    const bm = THOUGHTS[what];
+    const bm = THOUGHTS[what] ?? ACTIVITY_THOUGHTS[what];
     if (!bm) return;
     const ctx = this.ctx;
     const p = Math.max(2, Math.round(this.S)); // one art pixel
@@ -2643,6 +3203,11 @@ export class OverlayEngine {
     const ctx = this.ctx;
     const S = this.S;
     const back = s.flip ? 1 : -1; // behind the cat
+    const pp = Math.max(2, Math.round(S * 1.1));
+    // break time: it brought you a little bottle of water
+    if (Date.now() < this.bottleUntil) drawBottle(ctx, cx - back * a.w * S * 0.48, gy, pp);
+    // film night
+    if (this.quiet() === 'watch' && s.mode === 'loaf') drawPopcorn(ctx, cx - back * a.w * S * 0.5, gy, pp);
     if (s.mode === 'focus' || (this.focus && s.mode === 'groom')) {
       const im = img(toyPath('lamp'));
       if (im) {

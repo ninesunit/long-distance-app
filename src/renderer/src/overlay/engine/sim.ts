@@ -144,6 +144,19 @@ export interface SimEnv {
   routine?: () => { lateForYou: boolean; known: boolean };
   /** Seconds the person has been busy at the computer without a real break. */
   busy?: () => number;
+  /**
+   * Something needs quiet: a fullscreen game or film on this screen, or a call.
+   * The cat curls up by the edge, makes no sound and stays put.
+   */
+  quiet?: () => 'full' | 'watch' | 'call' | null;
+  /** The laptop is low on battery: sleepy and slow. */
+  lowPower?: () => boolean;
+  /** The computer is working hard (warm): it sprawls out. */
+  warmPC?: () => boolean;
+  /** How much it trusts you: 0 shy (new), 1 at ease, 2 close. */
+  trust?: () => 0 | 1 | 2;
+  /** It pounced at your mouse pointer (facing this way). */
+  pawCursor?: (dir: 1 | -1) => void;
 }
 
 export interface Drives {
@@ -248,6 +261,16 @@ export class PetSim {
   private wallDir: 1 | -1 = 1;
   private strokeUntil = 0;
   private sunny = false;
+  /** Floating down under a leaf (its window vanished while it napped there). */
+  chute = false;
+  /** Clinging on to a shaken window (seconds left). */
+  private clingT = 0;
+  private shakeFlips: number[] = [];
+  private lastShakeDir = 0;
+  /** A treat it is leaping for, and whether it flips doing it. */
+  private catchId: string | null = null;
+  private catchFlip = false;
+  private lastPerk = 0;
 
   constructor(private env: SimEnv) {
     this.x = env.width() * rnd(0.3, 0.7);
@@ -332,6 +355,11 @@ export class PetSim {
   }
 
   private set(mode: Mode, dur = 0) {
+    if (mode !== 'fall') this.chute = false;
+    if (mode !== 'jump') {
+      this.catchId = null;
+      this.catchFlip = false;
+    }
     this.mode = mode;
     this.t = 0;
     this.dur = dur;
@@ -432,6 +460,7 @@ export class PetSim {
   // ---------------------------------------------------------------------------
 
   grab() {
+    this.stillUntil = 0;
     this.plan = null;
     this.anchored = null;
     this.exiting = 0;
@@ -568,7 +597,7 @@ export class PetSim {
     const lazy = ['idle', 'sit', 'groom', 'think', 'dance', 'belly', 'greet'].includes(this.mode) || (this.mode === 'walk' && !this.plan?.then);
     const asleep = ['sleep', 'nap', 'loaf'].includes(this.mode);
     if (!lazy && !asleep) return;
-    if (this.anchored || this.env.laser() || this.env.focus?.()) return;
+    if (this.anchored || this.env.laser() || this.env.focus?.() || this.hushed || this.still) return;
     const n = this.env.needs();
     const bw = this.env.bowls?.();
     if (!bw) return;
@@ -825,6 +854,90 @@ export class PetSim {
     this.env.sound('whoosh');
   }
 
+  /** Mid-flip for a treat (the rotation is a somersault, not lying on a wall). */
+  get catchingFlip() {
+    return this.mode === 'jump' && this.catchFlip;
+  }
+
+  /** Stay sitting, facing you, for a moment (while something else draws it). */
+  holdStill(secs: number): boolean {
+    if (this.gone || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'edgepeek', 'bath', 'wet', 'soap', 'eat', 'drink'].includes(this.mode) || this.plan?.mode === 'leave') return false;
+    if (!this.grounded()) return false;
+    this.plan = null;
+    this.set('sit', secs);
+    this.stillUntil = performance.now() + secs * 1000;
+    return true;
+  }
+  private stillUntil = 0;
+  get still() {
+    return performance.now() < this.stillUntil;
+  }
+
+  /** Quiet please (fullscreen or a call). */
+  get hushed() {
+    return this.env.quiet?.() ?? null;
+  }
+
+  /** Something just went fullscreen or a call started: stop the racket now. */
+  hush() {
+    if (this.gone) return;
+    if (['zoomies', 'run', 'chase', 'play', 'pounce', 'stalk', 'dance', 'beg', 'greet', 'yawn', 'belly', 'wallclimb', 'edgepeek', 'peek'].includes(this.mode) || this.plan?.mode === 'beg' || this.plan?.mode === 'yawn') {
+      this.plan = null;
+      if (this.mode === 'wallclimb' || this.mode === 'wallhang') return;
+      this.set('idle', 0.4);
+    }
+  }
+
+  /** A fast scrub the wrong way: ruffled fur, and a good shake to put it back. */
+  ruffle() {
+    if (this.gone || ['held', 'fall', 'jump', 'leave', 'shake', 'bath', 'wet', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'].includes(this.mode)) return;
+    this.plan = null;
+    this.lastAttention = Date.now();
+    this.say('!', 1);
+    this.set('shake', 0.9);
+    if (!this.hushed) this.env.sound('meow-small');
+  }
+
+  /** A poke on the nose: a sneeze, or a little nibble on your finger. */
+  poke(): 'sneeze' | 'nibble' | null {
+    if (this.gone || !['idle', 'sit', 'stand', 'loaf', 'groom', 'purr', 'happy', 'beg', 'wait'].includes(this.mode)) return null;
+    this.plan = null;
+    this.lastAttention = Date.now();
+    if (Math.random() < 0.55) {
+      this.set('sneeze', 1);
+      return 'sneeze';
+    }
+    this.say('love', 1.4);
+    this.set('happy', 1.2);
+    return 'nibble';
+  }
+
+  /** You picked up its favourite thing: ears up, and it trots over. */
+  perk(x: number) {
+    if (this.gone || this.perch || Date.now() - this.lastPerk < 8000) return;
+    if (!['idle', 'sit', 'loaf', 'groom', 'walk', 'stretch', 'happy'].includes(this.mode)) return;
+    if (this.hushed) return;
+    this.lastPerk = Date.now();
+    this.plan = null;
+    this.say('!', 1.2);
+    if (Math.abs(x - this.x) > this.catW * 1.2) this.walkTo(x + (x > this.x ? -1 : 1) * this.catW * 0.7, { mode: 'sit', dur: rnd(3, 5) }, true);
+    else this.set('sit', 2);
+  }
+
+  /** A treat tossed close by: it leaps up and snatches it out of the air. */
+  catchToy(id: string, x: number, h: number, flip: boolean): boolean {
+    if (this.gone || this.perch || this.catchId) return false;
+    if (!['idle', 'sit', 'stand', 'walk', 'loaf', 'groom', 'beg', 'wait', 'happy', 'land'].includes(this.mode)) return false;
+    const S = this.env.scale();
+    if (Math.abs(x - this.x) > 300 * (S / 1.4) || h < 30 * S) return false;
+    this.plan = null;
+    this.catchId = id;
+    this.catchFlip = flip && this.env.needs().energy > 30;
+    const peak = clamp(h * 0.9, 40 * S, 230 * S);
+    this.jump(clamp(x, this.catW, this.env.width() - this.catW), 0, peak, clamp(0.4 + peak / (900 * (S / 1.4)), 0.42, 0.72));
+    return true;
+  }
+
   /** Slow strokes over the head: eyes closed, purring. */
   stroke() {
     if (this.gone || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout'].includes(this.mode)) return;
@@ -891,7 +1004,7 @@ export class PetSim {
   sadUntil = 0;
 
   private busyForNudge() {
-    return this.gone || this.perch || this.plan?.mode === 'leave' || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'edgepeek', 'bath'].includes(this.mode);
+    return !!this.hushed || this.gone || this.perch || this.plan?.mode === 'leave' || ['held', 'fall', 'jump', 'leave', 'wallclimb', 'wallhang', 'wallslide', 'edgeout', 'edgepeek', 'bath'].includes(this.mode);
   }
 
   /**
@@ -1049,6 +1162,27 @@ export class PetSim {
       return;
     }
 
+    // Quiet please: a fullscreen game or film, or a call. Curl up by the edge and keep still.
+    const q = this.env.quiet?.() ?? null;
+    if (q) {
+      if (onLedge && !this.anchored) return this.goDown();
+      if (onLedge) {
+        this.set('loaf', rnd(30, 60));
+        return;
+      }
+      const edge = this.x < W0 / 2 ? this.catW * 0.9 : W0 - this.catW * 0.9;
+      if (Math.abs(this.x - edge) > 40 * S) return this.walkTo(edge, { mode: 'loaf', dur: rnd(20, 40) });
+      if (q === 'watch') {
+        // watching along with you
+        this.facing = this.x < W0 / 2 ? 1 : -1;
+        this.set('loaf', rnd(30, 60));
+      } else if (q === 'full' || n.energy < 80) {
+        this.set('sleep', rnd(40, 90));
+        this.env.setSleeping(true);
+      } else this.set('loaf', rnd(30, 60));
+      return;
+    }
+
     // Nobody at the computer: find a cosy spot and sleep until they are back.
     if (idle > 300) {
       this.wasAway = true;
@@ -1060,7 +1194,8 @@ export class PetSim {
       return;
     }
 
-    if (n.energy < 18 || (night && n.energy < 60 && Math.random() < 0.5)) {
+    const lowPower = this.env.lowPower?.() ?? false;
+    if (n.energy < 18 || (night && n.energy < 60 && Math.random() < 0.5) || (lowPower && n.energy < 85 && Math.random() < 0.45)) {
       const p = find(['pillow']);
       if (p) return goTo(p, 'nap', rnd(25, 50), 0);
       const fire = find(['campfire']);
@@ -1117,6 +1252,12 @@ export class PetSim {
       else this.set('groom', rnd(3, 6));
       return;
     }
+    // the computer is running hot: sprawl out somewhere warm
+    if (this.env.warmPC?.() && !onLedge && Math.random() < 0.25) {
+      this.sunny = false;
+      this.set('flop', rnd(15, 35));
+      return;
+    }
     if (this.env.musicOn() && Math.random() < 0.3) {
       this.set('dance', rnd(4, 7));
       this.say('note', 2);
@@ -1125,8 +1266,11 @@ export class PetSim {
 
     const W = this.env.width();
     const options: [number, () => void][] = [];
+    // a new cat is shy; trust grows with care, and with it how close it gets
+    const trust = this.env.trust?.() ?? 1;
+    const near = trust === 0 ? 0.3 : trust === 2 ? 1.35 : 1;
     // in a good mood with you around: rolls over and shows its belly
-    if (!onLedge && n.happiness > 65 && D.affection > 50 && idle < 60) options.push([3, () => this.set('belly', rnd(6, 10))]);
+    if (!onLedge && trust > 0 && n.happiness > 65 && D.affection > 50 && idle < 60) options.push([3 * near, () => this.set('belly', rnd(6, 10))]);
     const ledges = this.reachableLedges();
     const perchedFor = onLedge ? (performance.now() - this.perchSince) / 1000 : 0;
 
@@ -1205,7 +1349,7 @@ export class PetSim {
       );
       // a nap on top of the window you are working in, close to you
       const front = idle < 120 && n.energy < 75 ? ledges.find((l) => l.front && l.h > 80 * S) : undefined;
-      if (front) options.push([(afternoon ? 9 : 4) * (n.energy < 45 ? 2 : 1), () => {
+      if (front && trust > 0) options.push([(afternoon ? 9 : 4) * (n.energy < 45 ? 2 : 1) * near, () => {
         this.napWish = true;
         this.goClimb(front);
       }]);
@@ -1231,23 +1375,23 @@ export class PetSim {
         options.push([(front ? 14 : 9) * (0.5 + D.curiosity / 70), () => this.goClimb(front && Math.random() < 0.6 ? front : pick(ledges))]);
       }
       const calmFlag = flag === 'studying';
-      if (n.energy > 75 && Math.random() < 0.5 && !calmFlag) options.push([(3 + (D.play > 70 ? 4 : 0)) * (this.kitten ? 2.5 : 1) * (0.4 + this.tr.playful * 1.2), () => this.startZoomies()]);
+      if (n.energy > 75 && Math.random() < 0.5 && !calmFlag && !lowPower) options.push([(3 + (D.play > 70 ? 4 : 0)) * (this.kitten ? 2.5 : 1) * (0.4 + this.tr.playful * 1.2), () => this.startZoomies()]);
       // kittens just have to bat at things
       if (this.kitten && n.energy > 40 && cur && Math.abs(cur.x - this.x) < 500 * S) options.push([5, () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.6, { mode: 'sniff', dur: 0.8 }, true)]);
       // the midnight crazies
-      if (midnight && n.energy > 40 && !calmFlag) options.push([10, () => this.startZoomies()]);
+      if (midnight && n.energy > 40 && !calmFlag && !lowPower) options.push([10, () => this.startZoomies()]);
       // Every so often, go and see the other person.
       // Left alone here while the other person is around: it wanders over to them.
       const wish = this.env.canVisit?.() && Date.now() - this.arrivedAt > 4 * 60_000 ? this.env.wanderWish?.() ?? 0 : 0;
       if (wish > 0) options.push([wish, () => this.wander()]);
       // Keep you company: wander over to where the mouse is resting.
       if (cur && cur.still > 3 && cur.h < 220 * S && Math.abs(cur.x - this.x) > 160 * S) {
-        options.push([8 * (0.5 + D.affection / 60) * (this.clingy ? 1.5 : 1) * (0.4 + this.tr.cuddly * 1.2), () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.8, { mode: 'sit', dur: rnd(5, 10) })]);
+        options.push([8 * near * (0.5 + D.affection / 60) * (this.clingy ? 1.5 : 1) * (0.4 + this.tr.cuddly * 1.2), () => this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.8, { mode: 'sit', dur: rnd(5, 10) })]);
       }
       // Ignored for a while, or just wanting love: ask for attention.
       if (cur && idle < 15 && (Date.now() - this.lastAttention > 20 * 60_000 || (D.affection > 80 && Date.now() - this.lastAttention > 90_000))) {
         options.push([
-          12,
+          12 * near,
           () => {
             this.lastAttention = Date.now();
             this.walkTo(cur.x + (cur.x > this.x ? -1 : 1) * this.catW * 0.7, { mode: 'beg', dur: 2.6 });
@@ -1503,7 +1647,16 @@ export class PetSim {
   private trackLedge() {
     if (!this.perch || this.mode === 'jump' || this.mode === 'fall' || this.mode === 'held') return;
     const all = this.env.ledges().filter((l) => l.id === this.perch);
-    if (!all.length) return this.dropFromHere();
+    if (!all.length) {
+      // the window it was napping on went away (minimized, closed): down it floats under a leaf
+      const dozing = ['sleep', 'nap', 'loaf', 'sit'].includes(this.mode) && this.abs > 60 * this.env.scale();
+      this.dropFromHere();
+      if (dozing) {
+        this.chute = true;
+        this.say('?', 2);
+      }
+      return;
+    }
     // the same window can have several visible pieces; stay on the one we are on
     let l = all.find((q) => this.x >= q.x0 - 4 && q.x1 + 4 >= this.x) ?? null;
     const moved = all[0];
@@ -1516,6 +1669,30 @@ export class PetSim {
       // lean back against the way the window is going, just a touch
       this.rideTarget = clamp(-dx0 * 0.012, -0.1, 0.1);
       if (Math.abs(dx0) > 6) this.rideWobble = 0.4;
+      // shaken back and forth: it digs its claws in, and a real shake knocks it off
+      if (Math.abs(dx0) > 5) {
+        const d = Math.sign(dx0);
+        const now = performance.now();
+        if (this.lastShakeDir && d !== this.lastShakeDir) this.shakeFlips.push(now);
+        this.lastShakeDir = d;
+        this.shakeFlips = this.shakeFlips.filter((t) => now - t < 1500);
+        if (this.shakeFlips.length >= 3 && this.clingT <= 0) {
+          this.clingT = 1.4;
+          this.say('!', 1.2);
+          if (!this.hushed) this.env.sound('meow-small');
+        }
+        if (this.shakeFlips.length >= 7 && this.grounded()) {
+          this.shakeFlips = [];
+          this.clingT = 0;
+          this.anchored = null;
+          this.say('?', 1.6);
+          this.lastLedgeX0 = moved.x0;
+          this.lastLedgeX1 = moved.x1;
+          this.dropFromHere(dx0 * 25);
+          this.spin = d * 4;
+          return;
+        }
+      }
     }
     this.lastLedgeX0 = moved.x0;
     this.lastLedgeX1 = moved.x1;
@@ -1542,6 +1719,8 @@ export class PetSim {
     this.wetCooldown -= dt;
     this.startleCooldown -= dt;
     this.rideWobble = Math.max(0, this.rideWobble - dt);
+    this.clingT = Math.max(0, this.clingT - dt);
+    if (this.clingT > 0 && !this.perch) this.clingT = 0;
     this.fx = '';
     this.trackLedge();
 
@@ -1596,7 +1775,7 @@ export class PetSim {
 
     // A fast-moving cursor nearby can set off the hunter.
     const cur = this.env.cursor();
-    if (cur && !laser && ['idle', 'sit', 'walk'].includes(this.mode) && this.env.needs().energy > 35) {
+    if (cur && !laser && !this.still && ['idle', 'sit', 'walk'].includes(this.mode) && this.env.needs().energy > 35) {
       const d = Math.abs(cur.x - this.x);
       const dh = cur.h - this.abs;
       if (cur.speed > 900 && d < 260 * (S / 2) && dh > -20 && dh < 160 * (S / 2) && Math.random() < dt * 1.6) {
@@ -1762,6 +1941,7 @@ export class PetSim {
           // land back on the same surface; a pounce is a hop, not a climb
           this.jump(tx, 0, clamp((c ? c.h : this.stalkH) - this.abs, 30 * S, 120 * S), 0.5);
           this.env.feed({ happiness: 3, energy: -1 }, 1);
+          if (c) this.env.pawCursor?.(this.facing);
         }
         break;
       }
@@ -1906,6 +2086,8 @@ export class PetSim {
         this.sy = 1 + 0.018 * Math.sin(this.t * (this.clingy ? 30 : 22));
         this.fx = 'purr';
         if (cur) this.facing = cur.x >= this.x ? 1 : -1;
+        // leans into the hand
+        if (cur) this.rot += (clamp((cur.x - this.x) / this.catW, -1, 1) * 0.07 - this.rot) * Math.min(1, dt * 6);
         if (Math.floor(this.t / 3) !== Math.floor((this.t - dt) / 3)) {
           this.env.feed({ happiness: 3 }, 1);
           this.env.sound('purr');
@@ -2154,8 +2336,19 @@ export class PetSim {
         this.y = this.jumpFrom.y + (this.jumpTo.y - this.jumpFrom.y) * k + Math.sin(k * Math.PI) * this.jumpH;
         this.base = 0;
         this.pose = 'jump';
-        this.rot = (k - 0.5) * 0.35 * this.facing;
+        this.rot = this.catchFlip ? k * Math.PI * 2 * this.facing : (k - 0.5) * 0.35 * this.facing;
         if (k > 0.15 && k < 0.85) this.sy = 1.06;
+        if (this.catchId && k >= 0.5) {
+          // got it!
+          const id = this.catchId;
+          this.catchId = null;
+          if (this.env.toys().some((q) => q.id === id)) {
+            this.env.consumeToy(id);
+            this.env.feed({ fullness: 12, happiness: 8 }, 4);
+            this.say('love', 1.6);
+            if (!this.hushed) this.env.sound('meow-happy');
+          }
+        }
         if (k >= 1) {
           // the target window may have moved or closed mid-air
           const target = this.jumpLedge ? this.env.ledges().find((q) => q.id === this.jumpLedge && this.x >= q.x0 - 6 && this.x <= q.x1 + 6) : null;
@@ -2204,6 +2397,12 @@ export class PetSim {
         const g = 2600 * (S / 2);
         const prev = this.y;
         this.vy -= g * dt;
+        if (this.chute) {
+          // drifting down under the leaf, swaying side to side
+          this.vy = Math.max(this.vy, -95 * (S / 1.4));
+          this.vx = Math.cos(this.t * 2.1) * 55 * (S / 1.4);
+          this.spin = 0;
+        }
         this.x += this.vx * dt;
         this.y += this.vy * dt;
         this.vx *= 0.995;
@@ -2258,7 +2457,8 @@ export class PetSim {
         }
         this.pose = 'jump';
         if (Math.abs(this.vx) > 40) this.facing = this.vx > 0 ? 1 : -1;
-        if (this.spin) {
+        if (this.chute) this.rot = Math.sin(this.t * 2.1) * 0.16;
+        else if (this.spin) {
           this.rot += this.spin * dt;
           this.spin *= 1 - dt * 0.6;
         } else this.rot = clamp(this.vx * 0.0004, -0.6, 0.6);
@@ -2581,6 +2781,8 @@ export class PetSim {
       this.blinkIn = rnd(2.5, 6);
     }
     let pose = this.pose;
+    // claws in, flat against the window top while it is shaken
+    if (this.clingT > 0 && this.grounded() && !['jump', 'fall', 'held'].includes(this.mode)) pose = 'loaf';
     if (this.blinking > 0) {
       this.blinking -= dt;
       if (!pose.includes('_')) pose = `${pose}_blink`;
@@ -2596,7 +2798,7 @@ export class PetSim {
       pose,
       frame: 0,
       flip: this.facing < 0,
-      rot: this.rot + (this.perch && this.grounded() ? this.rideLean : 0),
+      rot: this.rot + (this.perch && this.grounded() ? this.rideLean * (this.clingT > 0 ? 2.5 : 1) : 0),
       sx: this.sx,
       sy: this.sy,
       mood: this.mood,

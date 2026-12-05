@@ -154,6 +154,10 @@ async function launch(profile) {
         e.__realSetDesk = e.setDesk.bind(e);
         e.setDesk = () => {};
         e.__realSetDesk({ ledges: [], idle: 0, t: Date.now() });
+        // and so is what this PC is doing (a call or a fullscreen app here would hush the cat)
+        e.__realSetSense = e.setSense.bind(e);
+        e.setSense = () => {};
+        e.__realSetSense({ full: false, fullHere: false, kind: 'other', mic: false, cpu: 0, t: Date.now() });
       });
     // the hub is zoomed out; that must never leak into the overlay (it broke clicks and the laser)
     const zoomInfo = await ovA.evaluate(() => ({ css: innerWidth, screen: window.__ldEngine.W }));
@@ -185,8 +189,11 @@ async function launch(profile) {
       }
       e.pointerUp(x, y);
     });
-    await wait(120);
-    const spinning = await leader.evaluate(() => Math.abs(window.__ldEngine.sim.rot) > 0.05 && window.__ldEngine.sim.mode === 'fall');
+    let spinning = false;
+    for (let i = 0; i < 10 && !spinning; i++) {
+      await wait(50);
+      spinning = await leader.evaluate(() => Math.abs(window.__ldEngine.sim.rot) > 0.05 && window.__ldEngine.sim.mode === 'fall');
+    }
     ok('a hard throw makes the cat tumble', spinning, spinning ? '' : await leader.evaluate(() => { const s = window.__ldEngine.sim; return JSON.stringify({ mode: s.mode, rot: s.rot, vy: s.vy, abs: s.abs, spin: s.spin, x: s.x, box: window.__ldEngine.catBox }); }));
     await until(async () => (await leader.evaluate(() => !['fall', 'held'].includes(window.__ldEngine.sim.mode) && window.__ldEngine.sim.abs < 1)), 8000, 'landing');
     ok('the thrown cat bounces off the walls and lands', true);
@@ -449,6 +456,86 @@ async function launch(profile) {
     });
     ok('the cursor resting by its face gets a slow blink back', blink === 'blinkback', blink);
 
+    // ---- 1.10: it lives in the computer ----
+    const life = await leader.evaluate(async () => {
+      const e = window.__ldEngine;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const calm = async () => {
+        e.sim['plan'] = null;
+        e.sim['set']('sit', 30);
+        await wait(150);
+      };
+      const out = {};
+      // up against the glass: big, then back to normal, leaving paw smudges
+      await calm();
+      const small = e.catBox.h;
+      out.glassStart = e.glassPress();
+      await wait(1600);
+      const face = e['glass']?.face;
+      out.glassBig = !!face && face.h > small * 4;
+      // boop its nose through the screen: it backs off early
+      if (face) e.pointerDown(face.x + face.w / 2, face.y + face.h * 0.45, 0);
+      e.pointerUp(face ? face.x + face.w / 2 : 0, 0);
+      out.booped = !!e['glass']?.booped;
+      await wait(2200);
+      out.glassEnded = !e['glass'];
+      out.smudges = e['smudges'].length;
+      out.backToNormal = Math.abs(e.catBox.h - small) < small * 0.3;
+      // a fullscreen game: it hushes, goes to the edge and never catches the mouse
+      e.__realSetSense({ full: true, fullHere: true, kind: 'game', mic: false, cpu: 0.2, t: Date.now() });
+      out.quiet = e.quiet();
+      e.sim['decide']();
+      await wait(100);
+      const toX = e.sim['plan']?.toX ?? e.sim.x;
+      out.toEdge = toX < e.W * 0.1 || toX > e.W * 0.9;
+      const b = e.catBox;
+      out.capture = e.pointerMove(b.x + b.w / 2, b.y + b.h / 2);
+      out.activity = e.activity();
+      e.__realSetSense({ full: false, fullHere: false, kind: 'other', mic: false, cpu: 0, t: Date.now() });
+      out.quietAfter = e.quiet();
+      // a new download: a parcel floats down; a click shows it and it goes
+      await calm();
+      e.download({ name: 'photo.png', path: 'C:\\nope\\photo.png', size: 10 });
+      await wait(200);
+      out.parcel = e['parcels'].length;
+      for (let i = 0; i < 60 && !e['parcels'][0]?.landed; i++) await wait(100);
+      out.landed = !!e['parcels'][0]?.landed;
+      await wait(50);
+      const pb = e['parcels'][0]?.box;
+      if (pb) e.pointerDown(pb.x + pb.w / 2, pb.y + pb.h / 2, 0);
+      out.parcelGone = e['parcels'].length === 0;
+      // sleeping on a window that gets minimized: it floats down under a leaf
+      e.sim['set']('idle', 1);
+      e.__realSetDesk({ ledges: [{ id: 'e2e-leaf', x0: e.W * 0.3, x1: e.W * 0.7, y: e.groundY - 300, front: false }], idle: 0, t: Date.now() });
+      e.sim.x = e.W * 0.5;
+      e.sim['landOn']('e2e-leaf', 300);
+      e.sim['set']('sleep', 30);
+      await wait(100);
+      e.__realSetDesk({ ledges: [], idle: 0, t: Date.now() });
+      await wait(150);
+      out.chute = e.sim.chute && e.sim.mode === 'fall';
+      const v0 = e.sim['vy'];
+      for (let i = 0; i < 80 && e.sim.mode === 'fall'; i++) await wait(100);
+      out.slowFall = v0 > -200;
+      out.leafGone = !e.sim.chute;
+      // a treat tossed above its head: it leaps and catches it
+      await calm();
+      const id = e['spawnToyAt']('fish', e.sim.x + 40);
+      await wait(100);
+      const t = e.toys.get(id);
+      t.y = 160;
+      out.catch = e.sim.catchToy(id, t.x, t.y, true);
+      await wait(700);
+      out.caught = !e.toys.get(id) || e.toys.get(id).removing > 0;
+      return out;
+    });
+    ok('the cat presses its face up against the glass and goes back', life.glassStart && life.glassBig && life.glassEnded && life.backToNormal, JSON.stringify(life));
+    ok('booping its nose through the screen works, and its paws leave smudges', life.booped && life.smudges >= 2);
+    ok('a fullscreen game hushes it, sends it to the edge, and it never catches the mouse', life.quiet === 'full' && life.toEdge && life.capture === false && life.quietAfter === null && life.activity === 'gaming');
+    ok('a new download floats down as a parcel, and a click takes it away', life.parcel === 1 && life.landed && life.parcelGone);
+    ok('its window vanishing mid-nap floats it down under a leaf', life.chute && life.slowFall && life.leafGone);
+    ok('a treat tossed over its head is caught in mid-air', life.catch && life.caught);
+
     // a care tool picked in the hub ends up in the hand on the desktop, and again puts it away
     await leaderHub.evaluate(() => window.ld.bus({ t: 'tool', kind: 'brush' }));
     await until(async () => (await leader.evaluate(() => window.__ldEngine.care.tool)) === 'brush', 4000, 'tool in hand').catch(() => {});
@@ -687,6 +774,25 @@ async function launch(profile) {
     await dockA.waitForSelector('.dock-bar', { timeout: 5000 });
     await until(async () => (await dockA.evaluate(() => window.innerWidth)) > 600, 4000, 'full window');
     ok('dock opens again from the icon', true);
+
+    // ---- the small panels next to the dock ----
+    {
+      await wait(600);
+      await dockA.click('.dock-icon >> nth=0', { force: true });
+      let pop = await dockA.waitForSelector('.dock-pop', { timeout: 4000 }).then(() => true).catch(() => false);
+      const care = pop ? await dockA.$$eval('.pop-care button', (b) => b.length) : 0;
+      await dockA.keyboard.press('Escape');
+      const closed = await dockA.waitForSelector('.dock-pop', { state: 'detached', timeout: 3000 }).then(() => true).catch(() => false);
+      await dockA.click('.dock-icon >> nth=1', { force: true });
+      const letter = await dockA.waitForSelector('.dock-pop textarea', { timeout: 4000 }).then(() => true).catch(() => false);
+      if (letter) {
+        await dockA.fill('.dock-pop textarea', 'from the little panel');
+        await dockA.click('.pop-go');
+      }
+      const sent = letter && (await until(async () => (await hubA.evaluate(async () => (await window.ld.list('notes')).some((n) => n.data.text === 'from the little panel'))), 5000, 'pop letter').then(() => true).catch(() => false));
+      await dockA.keyboard.press('Escape');
+      ok('the dock opens small panels: cat care, and a letter written right there', pop && care === 6 && closed && sent, JSON.stringify({ pop, care, closed, letter, sent }));
+    }
 
     // ---- vertical dock ----
     await hubA.evaluate(() => window.ld.setPrefs({ dock: { edge: 'right' } }));

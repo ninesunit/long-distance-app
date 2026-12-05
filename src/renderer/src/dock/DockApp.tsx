@@ -21,6 +21,7 @@ import { setAmbience, type AmbienceId } from '../lib/ambience';
 import { iconPath } from '../lib/sprites';
 import { Player } from './player';
 import { Walkie } from './walkie';
+import DockPop, { POP_KINDS, type PopKind } from './DockPop';
 import { todayKey } from '../lib/time';
 import type { Answer, CatHome, FlagId, FocusRec, Gift, HubPage, Note, PetData, Person, PlayerState, RoomState } from '@shared/types';
 
@@ -35,6 +36,7 @@ const NAV: { id: HubPage; icon: string; label: string }[] = [
 ];
 
 const HOLD_MS = 450;
+const ACT_LABEL = { gaming: 'Gaming', watching: 'Watching', call: 'In a call' } as const;
 
 export default function DockApp() {
   const id = useIdentity();
@@ -50,7 +52,7 @@ export default function DockApp() {
   const petRec = useRecord<PetData>('pet', 'main');
   const [calling, setCalling] = useState(0);
   const { recs: songs } = useCollection('songs');
-  const [laser, setLaser] = useState(false);
+  const [pop, setPop] = useState<{ kind: PopKind; at: { x: number; y: number } } | null>(null);
   const [walkieTx, setWalkieTx] = useState(false);
   const [walkieRx, setWalkieRx] = useState(false);
   const [partnerTalking, setPartnerTalking] = useState(false);
@@ -135,6 +137,7 @@ export default function DockApp() {
     setFold(anchor ?? null);
     setClosing(true);
     setMenu(false);
+    setPop(null);
     play('close');
     window.setTimeout(async () => {
       await ld.dockMini(true, anchor);
@@ -157,7 +160,6 @@ export default function DockApp() {
 
   useBus((m) => {
     if (m.t === 'player') player.current?.command(m.cmd, m.arg);
-    if (m.t === 'laser-local') setLaser(m.on);
     if (m.t === 'walkie-local') {
       if (walkie.current?.tx) walkie.current.stop();
       else walkie.current?.start();
@@ -261,6 +263,8 @@ export default function DockApp() {
   const fresh = (p?: Person) => (p?.flag && Date.now() - (p.flagAt ?? 0) < 12 * 3_600_000 ? p.flag : null);
   const myFlag = fresh(meRec?.data);
   const partnerFlag = fresh(partner?.data);
+  const pa = partner?.data;
+  const partnerAct = presence === 'on' && pa?.activity && Date.now() - (pa.activityAt ?? 0) < 6 * 3_600_000 ? pa.activity : null;
   const flash = (text: string) => {
     setNote(text);
     window.setTimeout(() => setNote((n) => (n === text ? null : n)), 2800);
@@ -316,6 +320,38 @@ export default function DockApp() {
     flash(connected ? `${petRec?.data.name ?? 'The cat'} will carry ${r.name} to ${partnerName}` : `It goes to ${partnerName} when they are online`);
   };
 
+  // ---- small panels next to the dock --------------------------------------------------
+  const openPage = (page: HubPage, e: React.MouseEvent) => {
+    if (!(POP_KINDS as string[]).includes(page)) {
+      setPop(null);
+      return bus({ t: 'open', page });
+    }
+    if (pop?.kind === page) return setPop(null);
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    // from the vertical "pages" grid, line the panel up with the grid button instead
+    const grid = vertical ? barRef.current?.querySelector('.dock-pages')?.getBoundingClientRect() : null;
+    const src = grid ?? r;
+    setPop({ kind: page as PopKind, at: { x: src.left + src.width / 2, y: src.top + src.height / 2 } });
+    setMenuRaw(null);
+  };
+  useEffect(() => {
+    if (menu) setPop(null);
+  }, [menu]);
+  // click anywhere else (the window loses focus) or Esc: close menus and panels
+  useEffect(() => {
+    const close = () => {
+      setPop(null);
+      setMenuRaw(null);
+    };
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    window.addEventListener('blur', close);
+    window.addEventListener('keydown', key);
+    return () => {
+      window.removeEventListener('blur', close);
+      window.removeEventListener('keydown', key);
+    };
+  }, []);
+
   if (mini === null) return <div className="dock-root" />;
 
   if (mini)
@@ -370,8 +406,10 @@ export default function DockApp() {
         >
           <span className={`dot ${presence === 'on' ? 'on' : presence === 'off' ? '' : 'wait'}`} />
           <span className="dock-partner-name">{presence === 'solo' ? 'Pair up' : partnerName}</span>
-          {presence !== 'solo' && (partnerFlag || partner?.data.status) && (
-            <span className={`dock-partner-status ${partnerFlag ? 'flag' : ''}`}>{partnerFlag ? flagLabel(partnerFlag) : statusLabel(partner!.data.status)}</span>
+          {presence !== 'solo' && (partnerFlag || partnerAct || partner?.data.status) && (
+            <span className={`dock-partner-status ${partnerFlag || partnerAct ? 'flag' : ''}`}>
+              {partnerFlag ? flagLabel(partnerFlag) : partnerAct ? ACT_LABEL[partnerAct] : statusLabel(partner!.data.status)}
+            </span>
           )}
         </motion.button>
         <AnimatePresence initial={false}>
@@ -453,9 +491,9 @@ export default function DockApp() {
                   {[...(presence === 'solo' ? NAV.filter((n) => n.id !== 'letters' && n.id !== 'daily') : NAV), { id: 'settings' as HubPage, icon: 'settings', label: 'Settings' }].map((n) => (
                     <button
                       key={n.id}
-                      onClick={() => {
+                      onClick={(e) => {
                         setMenuRaw(null);
-                        bus({ t: 'open', page: n.id });
+                        openPage(n.id, e);
                       }}
                     >
                       <img className="px" src={iconPath(n.icon)} />
@@ -478,7 +516,8 @@ export default function DockApp() {
             badge={n.id === 'letters' ? unread : n.id === 'daily' && dailyDue ? 1 : 0}
             badgeDot={n.id === 'daily'}
             active={n.id === 'music' && !!playerRec?.data.playing}
-            onClick={() => bus({ t: 'open', page: n.id })}
+            open={pop?.kind === n.id}
+            onClick={(e) => openPage(n.id, e)}
           />
         ))}
         <div className="dock-sep" />
@@ -727,17 +766,6 @@ export default function DockApp() {
         </motion.button>
         )}
 
-        {/* laser */}
-        <motion.button
-          className={`dock-laser ${laser ? 'on' : ''}`}
-          onClick={() => ld.setLaser(!laser)}
-          whileHover={{ scale: 1.1, y: -3 }}
-          whileTap={{ scale: 0.9 }}
-          title="Laser pointer"
-        >
-          <img className="px" src={iconPath('laser')} />
-        </motion.button>
-
         {!vertical && <div className="dock-sep" />}
         {!vertical && <DockIcon mouseX={mouseX} vertical={vertical} icon="settings" label="Settings" onClick={() => bus({ t: 'open', page: 'settings' })} />}
         <motion.button className="dock-collapse" onClick={collapse} whileHover={{ scale: 1.12 }} whileTap={{ scale: 0.88 }} title="Shrink the dock to a small icon">
@@ -747,6 +775,23 @@ export default function DockApp() {
         </motion.button>
       </motion.div>
       </div>
+
+      <AnimatePresence>
+        {pop && barRef.current && !closing && (
+          <DockPop
+            key={pop.kind}
+            kind={pop.kind}
+            at={pop.at}
+            bar={barRef.current.getBoundingClientRect()}
+            vertical={vertical}
+            me={me ?? ''}
+            partnerName={partnerName}
+            paired={presence !== 'solo'}
+            player={(c, a) => player.current?.command(c, a)}
+            onClose={() => setPop(null)}
+          />
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {note && !(walkieTx || walkieRx || partnerTalking) && (
@@ -901,7 +946,8 @@ function DockIcon(props: {
   badge?: number;
   badgeDot?: boolean;
   active?: boolean;
-  onClick: () => void;
+  open?: boolean;
+  onClick: (e: React.MouseEvent) => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [hover, setHover] = useState(false);
@@ -917,7 +963,7 @@ function DockIcon(props: {
   return (
     <motion.button
       ref={ref}
-      className={`dock-icon ${props.active ? 'active' : ''}`}
+      className={`dock-icon ${props.active ? 'active' : ''} ${props.open ? 'open' : ''}`}
       style={{ scale, y, x }}
       onClick={props.onClick}
       onHoverStart={() => setHover(true)}

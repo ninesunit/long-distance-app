@@ -25,6 +25,7 @@ import {
   listDisplays,
   setAppDisplay,
   setDockScale,
+  getOverlay,
 } from './windows';
 import { COLLECTIONS, type BusMsg, type Collection, type Prefs } from '../shared/types';
 import { ACL_SNIPPET } from './core/pairing';
@@ -37,6 +38,17 @@ let lastDesk: any = { ledges: [], idle: 0, t: 0 };
 export function setDesk(d: any) {
   lastDesk = d;
 }
+
+let senseRef: { state: any } | null = null;
+export function setSense(s: { state: any }) {
+  senseRef = s;
+}
+let deskRef: { nudgeCursor: (dx: number, dy: number) => void } | null = null;
+export function setDeskRef(d: { nudgeCursor: (dx: number, dy: number) => void }) {
+  deskRef = d;
+}
+/** Only files the download watcher itself reported can be shown. */
+export const shownDownloads = new Set<string>();
 
 /** Renderer errors go to a small rolling log so problems can be diagnosed later. */
 export function logError(where: string, msg: string) {
@@ -184,6 +196,15 @@ export function registerIpc(core: Core) {
   });
 
   // ---- misc -----------------------------------------------------------------------
+  ipcMain.handle('sense:get', () => senseRef?.state ?? null);
+  // only the overlay may push the pointer, and only a little (see Desk.nudgeCursor)
+  ipcMain.on('cursor:nudge', (e, dx: number, dy: number) => {
+    const o = getOverlay();
+    if (o && !o.isDestroyed() && e.sender.id === o.webContents.id) deskRef?.nudgeCursor(dx, dy);
+  });
+  ipcMain.handle('download:show', (_e, p: string) => {
+    if (typeof p === 'string' && shownDownloads.has(p) && fs.existsSync(p)) shell.showItemInFolder(p);
+  });
   ipcMain.handle('shell:open', (_e, url: string) => {
     if (typeof url === 'string' && ALLOWED_LINKS.some((p) => url.startsWith(p))) shell.openExternal(url);
   });

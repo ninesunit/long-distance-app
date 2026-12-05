@@ -67,6 +67,9 @@ export interface Person {
   lat?: number | null;
   lon?: number | null;
   wx?: Weather | null; // current weather where they are
+  /** Rough activity, only if they chose to share it: 'gaming' | 'watching' | 'call'. */
+  activity?: 'gaming' | 'watching' | 'call' | null;
+  activityAt?: number;
 }
 
 export type FlagId = 'studying' | 'gaming' | 'eating' | 'hugs' | 'afk';
@@ -382,7 +385,9 @@ export type LiveMsg =
   | { t: 'plane'; by: string; text: string }
   | { t: 'edge-hand'; by: string; on: boolean; side: 'left' | 'right'; y: number } // resting the cursor on the shared edge
   | { t: 'knock'; by: string; side: 'left' | 'right'; y: number }
-  | { t: 'attn'; by: string; idle: number }; // how long since this person last touched their computer (s)
+  // how long since this person last touched their computer (s); q = something fullscreen or a call; busy = s at work without a break
+  | { t: 'attn'; by: string; idle: number; q?: boolean; busy?: number }
+  | { t: 'blink'; by: string }; // a slow blink at the cat: hearts drift over to the other screen
 
 /** Binary live payload kinds (audio / video frames). */
 export type LiveBinKind = 'walkie-pcm' | 'cam-jpeg';
@@ -444,6 +449,10 @@ export interface Prefs {
   displayId?: number | null;
   /** Dock size, 0.7 .. 1.5. */
   dockScale?: number;
+  /** Let the partner see roughly what you are doing (gaming, watching, in a call). Off by default. */
+  shareActivity?: boolean;
+  /** Fit in around the computer: quiet for fullscreen and calls, react to downloads and battery. */
+  deskLife?: boolean;
 }
 
 export const DEFAULT_PREFS: Prefs = {

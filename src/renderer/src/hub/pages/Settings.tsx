@@ -195,6 +195,14 @@ export default function Settings({ arg }: { arg?: any; go: (p: HubPage, a?: any)
           <span>Climb on app windows</span>
           <Toggle on={prefs.climbWindows} onChange={(v) => setPrefs({ climbWindows: v })} />
         </div>
+        <div className="set-row" title="Quiet during fullscreen games, films and calls. A parcel for new downloads, sleepy on low battery.">
+          <span>Fit in around the computer</span>
+          <Toggle on={prefs.deskLife !== false} onChange={(v) => setPrefs({ deskLife: v })} />
+        </div>
+        <div className="set-row" title="Only 'gaming', 'watching' or 'in a call'. Never which app, site or file.">
+          <span>Let {id?.partnerName || 'your partner'} see if I am gaming, watching or in a call</span>
+          <Toggle on={!!prefs.shareActivity} onChange={(v) => setPrefs({ shareActivity: v })} />
+        </div>
         <div className="set-row">
           <span>Dock layout</span>
           <Segmented

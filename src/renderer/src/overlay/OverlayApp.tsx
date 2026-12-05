@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { OverlayEngine, type ScreenInfo } from './engine/overlay';
+import { OverlayEngine, type ScreenInfo, type Activity } from './engine/overlay';
 import {
   ld,
   bus,
@@ -98,7 +98,14 @@ export default function OverlayApp() {
   const [scaring, setScaring] = useState(false);
   const partnerName = id?.partnerName || 'Your partner';
 
+  // a fullscreen game or film: toasts wait until it is over
+  const heldToasts = useRef<Omit<ToastItem, 'id'>[]>([]);
   const toast = (t: Omit<ToastItem, 'id'>) => {
+    const q = engine.current?.quiet();
+    if (q === 'full' || q === 'watch') {
+      heldToasts.current = [...heldToasts.current.slice(-2), t];
+      return;
+    }
     const item = { ...t, id: toastSeq++ };
     setToasts((l) => [...l.slice(-3), item]);
     setTimeout(() => setToasts((l) => l.filter((x) => x.id !== item.id)), 6500);
@@ -192,7 +199,9 @@ export default function OverlayApp() {
       nudged: (kind) => {
         const cat = getCached<PetData>('pet', 'main')?.data.name || 'The cat';
         const name = getIdentity()?.partnerName || 'your partner';
-        if (kind === 'break') toast({ title: `${cat} thinks it is break time`, body: 'Two hours straight at the computer. Stretch and grab some water.', icon: 'cat' });
+        if (kind === 'break') toast({ title: `${cat} brought you some water`, body: 'An hour and a half at the computer. Stretch, and have a sip.', icon: 'cat' });
+        if (kind === 'breakBoth') toast({ title: `Break time for both of you`, body: `You and ${name} have both been at it for 90 minutes. Stretch together?`, icon: 'heart' });
+        if (kind === 'late') toast({ title: `${cat} is yawning at you both`, body: `It is very late for you and ${name}. Say goodnight?`, icon: 'moon' });
         if (kind === 'letter') toast({ title: `${cat} misses ${name}`, body: 'Nobody has written today. A letter, or a tap on the heart?', icon: 'letter', page: 'letters' });
       },
     });
@@ -209,6 +218,21 @@ export default function OverlayApp() {
     });
     ld.desk().then((d: any) => d && e.setDesk(d));
     const offDesk = ld.onDesk((d: any) => e.setDesk(d));
+    // what the computer is doing: fullscreen, calls, a busy CPU, new downloads
+    const applySense = (s: any) => {
+      if (!s) return;
+      e.setSense(s);
+      const q = e.quiet();
+      if (q !== 'full' && q !== 'watch' && heldToasts.current.length) {
+        const held = heldToasts.current;
+        heldToasts.current = [];
+        held.forEach((t, i) => setTimeout(() => toast(t), 400 + i * 700));
+      }
+    };
+    ld.sense?.().then(applySense);
+    const offSense = ld.onSense ? ld.onSense(applySense) : () => {};
+    const offDl = ld.onDownload ? ld.onDownload((d: any) => d && e.download(d)) : () => {};
+    const offPower = ld.onPower ? ld.onPower((ev: string) => e.power(ev)) : () => {};
     // Greet only real arrivals: a connection that blips for a few seconds is not news.
     let downAt = 0;
     let greetTimer: number | null = null;
@@ -235,6 +259,9 @@ export default function OverlayApp() {
       offScreen();
       offLaser();
       offDesk();
+      offSense();
+      offDl();
+      offPower();
       offPartner();
       if (greetTimer) clearTimeout(greetTimer);
       e.destroy();
@@ -265,6 +292,43 @@ export default function OverlayApp() {
   useEffect(() => {
     if (engine.current) engine.current.climb = prefs.climbWindows !== false;
   }, [prefs.climbWindows]);
+  useEffect(() => {
+    if (engine.current) engine.current.deskLife = prefs.deskLife !== false;
+  }, [prefs.deskLife]);
+
+  // ---- sharing roughly what you are doing (only if switched on) --------------------
+  const shareRef = useRef(!!prefs.shareActivity);
+  shareRef.current = !!prefs.shareActivity;
+  const actTimer = useRef<number | null>(null);
+  const writeActivity = (a: Activity) => {
+    const me = getIdentity()?.deviceId;
+    if (!me) return;
+    const cur = getCached<Person>('people', me)?.data;
+    if ((cur?.activity ?? null) === a) return;
+    ld.patch('people', me, { activity: a, activityAt: Date.now() });
+  };
+  useEffect(() => {
+    const e = engine.current;
+    if (!e) return;
+    e.cb.activity = (a) => {
+      if (actTimer.current) clearTimeout(actTimer.current);
+      if (!shareRef.current) return;
+      // only once it has stuck for a bit, so alt-tabbing does not spam the partner
+      actTimer.current = window.setTimeout(() => shareRef.current && writeActivity(a), a ? 20_000 : 8000);
+    };
+  }, []);
+  useEffect(() => {
+    const e = engine.current;
+    if (!id?.deviceId) return;
+    writeActivity(prefs.shareActivity && e ? e.activity() : null);
+  }, [prefs.shareActivity, id?.deviceId]);
+  useEffect(() => {
+    const e = engine.current;
+    if (!e) return;
+    const p = partnerRec?.data;
+    e.partnerTz = p?.tz;
+    e.partnerActivity = p?.activity && Date.now() - (p.activityAt ?? 0) < 6 * 3_600_000 ? p.activity : null;
+  }, [partnerRec?.data.activity, partnerRec?.data.activityAt, partnerRec?.data.tz]);
   useEffect(() => {
     if (engine.current) engine.current.dockSide = prefs.dock?.edge === 'right' ? 'right' : 'bottom';
   }, [prefs.dock?.edge]);

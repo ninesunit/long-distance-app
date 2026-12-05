@@ -5,7 +5,9 @@ import { SettingsStore } from './settings';
 import { Core } from './core/core';
 import { sidecarBinary } from './core/net';
 import { registerIpc } from './ipc';
-import { initDisplayPrefs, createDock, createOverlay, openHub, setRendererBase, broadcast, getOverlay, getDock, allWindows } from './windows';
+import { initDisplayPrefs, createDock, createOverlay, openHub, setRendererBase, broadcast, getOverlay, getDock, allWindows, appDisplay } from './windows';
+import { Sense } from './sense';
+import { setSense, setDeskRef, shownDownloads } from './ipc';
 import { Desk } from './desk';
 import { setDesk, logError } from './ipc';
 import { createTray } from './tray';
@@ -82,7 +84,27 @@ if (!app.requestSingleInstanceLock()) {
       () => [getOverlay(), getDock()].filter((w): w is Electron.BrowserWindow => !!w && !w.isDestroyed())
     );
     desk.start();
+    setDeskRef(desk);
     app.on('will-quit', () => desk.stop());
+    // locked, asleep, back again: the cat notices
+    for (const ev of ['lock-screen', 'unlock-screen', 'suspend', 'resume'] as const)
+      powerMonitor.on(ev as any, () => {
+        const o = getOverlay();
+        if (o && !o.isDestroyed()) o.webContents.send('power', ev);
+      });
+
+    // What the computer is doing (fullscreen, calls, busy CPU, new downloads).
+    const toOverlay = (ch: string, v: any) => {
+      const o = getOverlay();
+      if (o && !o.isDestroyed()) o.webContents.send(ch, v);
+    };
+    const sense = new Sense(desk, appDisplay, (s) => toOverlay('sense', s), (d) => {
+      shownDownloads.add(d.path);
+      toOverlay('download', d);
+    });
+    setSense(sense);
+    sense.start();
+    app.on('will-quit', () => sense.stop());
 
     // Keep a record of renderer errors (pages going blank, etc).
     app.on('web-contents-created', (_e, wc) => {
