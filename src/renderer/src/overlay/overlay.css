@@ -505,9 +505,17 @@
 .ov-catmenu-grid button:hover {
   background: rgba(42, 20, 56, 0.07);
 }
-.ov-catmenu-grid img {
+.ov-catmenu-ico {
   height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ov-catmenu-grid img {
   width: auto;
+  height: auto;
+  max-height: 26px;
+  image-rendering: pixelated;
 }
 
 /* the jumpscare: nothing but the canvas */

@@ -223,10 +223,16 @@ svg.ctl.white {
 .care-btn:hover {
   border-color: var(--ink);
 }
+.care-ico {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .care-btn img {
-  width: 30px;
-  height: 24px;
-  object-fit: contain;
+  width: auto;
+  height: auto;
+  max-height: 26px;
   image-rendering: pixelated;
 }
 .wardrobe {

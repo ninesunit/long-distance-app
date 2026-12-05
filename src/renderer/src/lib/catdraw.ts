@@ -71,6 +71,12 @@ export interface CatAnchor {
   h: number;
   /** Tight box around the drawn cat, for clicks. */
   box: { x0: number; y0: number; x1: number; y1: number };
+  /** Draw this much bigger or smaller on screen (kittens; the hand-drawn cat only). */
+  scale?: number;
+  /** Extra width (a round, well-fed cat). */
+  scaleX?: number;
+  /** Drawn upside down (belly up): no outfit. */
+  flipped?: boolean;
 }
 
 export interface CatImage {

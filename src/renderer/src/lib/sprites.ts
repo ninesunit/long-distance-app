@@ -1,8 +1,9 @@
 // Sprite loading, cat anchors, accessory placement and the toy catalog.
 
 import type { ToyKind } from '@shared/types';
-import { renderCat, type CatAnchor, type CatOpts } from './catdraw';
-import { coatOf } from './coat';
+import { canvasSize, renderCat, type CatAnchor, type CatOpts } from './catdraw';
+import { breedById, coatOf } from './coat';
+import { preloadPix, renderPix } from './pixcat';
 
 export type Anchor = CatAnchor;
 
@@ -37,6 +38,7 @@ export const accPath = (k: string) => `./sprites/acc/${k}.png`;
 export const iconPath = (k: string) => `./sprites/icons/${k}.png`;
 
 export async function preloadAll() {
+  preloadPix();
   await Promise.all([
     ...ACCESSORIES.map((a) => loadImg(accPath(a.id)).catch(() => null)),
     ...TOY_KINDS.map((k) => loadImg(toyPath(k)).catch(() => null)),
@@ -88,19 +90,41 @@ let scratch: { c: HTMLCanvasElement; x: CanvasRenderingContext2D } | null = null
  * Draw the cat (pose, see catdraw.ts) with an optional accessory into ctx at
  * native scale, top-left at (0,0). Returns where its ears, face and feet are.
  */
+/** On-screen size of the hand-drawn cat for a growth stage (kittens are small). */
+export function growScale(growth = 1) {
+  return 0.62 + 0.38 * Math.max(0, Math.min(1, growth));
+}
+
+/** How big the cat's frame is (native pixels times its scale), for layout. */
+export function catFrame(growth = 1, chonk = 0, breed?: string | null): { w: number; h: number } {
+  const k = growScale(growth);
+  return { w: 66 * k * (1 + 0.16 * chonk + (breedById(breed).round ? 0.06 : 0)), h: 57 * k };
+}
+
 export function drawCat(ctx: CanvasRenderingContext2D, pose: string, accessory: string | null, breed?: string | null, look: CatLook = {}): Anchor {
-  const r = renderCat({ ...look, pose, coat: coatOf(breed) });
-  const a = r.anchor;
-  if (!scratch) {
-    const c = document.createElement('canvas');
-    scratch = { c, x: c.getContext('2d', { willReadFrequently: true })! };
+  let a: Anchor;
+  const pix = renderPix({ ...look, pose, coat: coatOf(breed) }, breed);
+  if (pix) {
+    // the hand-drawn cat, at native size: the caller scales it (kittens, chonk)
+    ctx.drawImage(pix.canvas, 0, 0);
+    a = { ...pix.anchor, scale: growScale(look.growth ?? 1), scaleX: 1 + 0.16 * (look.chonk ?? 0) + (breedById(breed).round ? 0.06 : 0) };
+  } else {
+    // still loading: the cat drawn in code
+    const r = renderCat({ ...look, pose, coat: coatOf(breed) });
+    a = r.anchor;
+    if (!scratch) {
+      const c = document.createElement('canvas');
+      scratch = { c, x: c.getContext('2d', { willReadFrequently: true })! };
+    }
+    if (scratch.c.width !== r.w || scratch.c.height !== r.h) {
+      scratch.c.width = r.w;
+      scratch.c.height = r.h;
+    }
+    scratch.x.putImageData(new ImageData(r.data as Uint8ClampedArray<ArrayBuffer>, r.w, r.h), 0, 0);
+    ctx.drawImage(scratch.c, 0, 0);
   }
-  if (scratch.c.width !== r.w || scratch.c.height !== r.h) {
-    scratch.c.width = r.w;
-    scratch.c.height = r.h;
-  }
-  scratch.x.putImageData(new ImageData(r.data as Uint8ClampedArray<ArrayBuffer>, r.w, r.h), 0, 0);
-  ctx.drawImage(scratch.c, 0, 0);
+  if (a.flipped) return a;
+  void canvasSize;
   const acc = accById(accessory);
   if (!acc) return a;
   const ai = img(accPath(acc.id));

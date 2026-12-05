@@ -10,7 +10,7 @@ import type { BowlsRec, CatHome, MailKind, Condition, Habits, LiveMsg, PetData, 
 import { Care, type ToolKind } from './care';
 import { ENVELOPE, FILE, PARCEL, randomTrinket, trinketUrl, type Trinket } from '../../lib/trinkets';
 import { favouriteOf } from '../../lib/couple';
-import { drawCat, img, toyPath, iconPath, toyDef, accById, type Anchor, type CatLook } from '../../lib/sprites';
+import { drawCat, catFrame, img, toyPath, iconPath, toyDef, accById, type Anchor, type CatLook } from '../../lib/sprites';
 import { canvasSize } from '../../lib/catdraw';
 import { currentNeeds, bump, level, petXp, growthOf, GROW_PER_MEAL, DEFAULT_PET } from '../../lib/needs';
 import { ld, sendLive } from '../../lib/api';
@@ -246,7 +246,11 @@ export class OverlayEngine {
       userIdle: () => this.desk.idle + (Date.now() - this.desk.t) / 1000 * (this.desk.idle > 1 ? 1 : 0),
       laser: () => this.laserTarget(),
       needs: () => currentNeeds(this.needs, Date.now(), this.sleeping),
-      bowls: () => ({ food: { x: this.care.bowlPos('food'), level: this.care.bowls.food }, water: { x: this.care.bowlPos('water'), level: this.care.bowls.water } }),
+      // a bowl that is put away is not there for the cat
+      bowls: () => ({
+        food: { x: this.care.bowlPos('food'), level: this.care.bowlShown('food') ? this.care.bowls.food : 0 },
+        water: { x: this.care.bowlPos('water'), level: this.care.bowlShown('water') ? this.care.bowls.water : 0 },
+      }),
       eatBowl: (which, want) => this.care.eat(which, want),
       grow: (meals) => this.grow(meals),
       musicOn: () => this.musicOn,
@@ -1764,6 +1768,9 @@ export class OverlayEngine {
       nc.setTransform(1, 0, 0, 1, 0, 0);
       nc.clearRect(0, 0, this.nat.width, this.nat.height);
       const a = drawCat(nc, pose, this.worn(), this.pet.breed, this.catLook(pose, s, t));
+      // the hand-drawn cat comes at native size: kittens and round cats are scaled here
+      const SK = S * (a.scale ?? 1);
+      const KX = a.scaleX ?? 1;
       this.offCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.offCtx.clearRect(0, 0, this.off.width, this.off.height);
       this.offCtx.imageSmoothingEnabled = false;
@@ -1779,7 +1786,7 @@ export class OverlayEngine {
       const bsy = s.sy;
       // soft shadow on the ground
       const surf = onWall ? -999 : this.surfaceUnder(cx, this.view.y);
-      const shadowW = (a.box.x1 - a.box.x0) * S * 0.4 * Math.max(0.4, 1 - (this.view.y - surf) / (200 * S));
+      const shadowW = (a.box.x1 - a.box.x0) * SK * KX * 0.4 * Math.max(0.4, 1 - (this.view.y - surf) / (200 * S));
       if (!onWall) {
         ctx.fillStyle = 'rgba(42, 20, 56, 0.16)';
         ctx.beginPath();
@@ -1788,7 +1795,7 @@ export class OverlayEngine {
       }
       if (s.mode === 'held') {
         // a carried cat swings from the shoulders, where it is held
-        const piv = (footY - 24) * S;
+        const piv = (footY - 24) * SK;
         ctx.translate(cx, gy - piv);
         ctx.rotate(s.rot);
         ctx.translate(0, piv);
@@ -1796,7 +1803,7 @@ export class OverlayEngine {
         ctx.translate(cx, gy);
         ctx.rotate(s.rot);
       }
-      ctx.scale((s.flip ? -1 : 1) * S * bsx, S * bsy);
+      ctx.scale((s.flip ? -1 : 1) * SK * KX * bsx, SK * bsy);
       if (boxId) {
         // sitting inside the box: only the top half shows
         ctx.beginPath();
@@ -1809,18 +1816,18 @@ export class OverlayEngine {
       ctx.drawImage(this.off, -Math.round(a.w / 2), -footY, this.off.width / SUPER, this.off.height / SUPER);
       ctx.imageSmoothingEnabled = false;
       ctx.restore();
-      if (s.mode !== 'held' && !onWall) this.drawCarry(a, cx, gy, footY, !!s.flip, bsx, bsy);
-      this.faceAt = { x: cx + (a.face[0] - a.w / 2) * S * (s.flip ? -1 : 1), y: gy - (footY - a.face[1]) * S };
+      if (s.mode !== 'held' && !onWall) this.drawCarry(a, cx, gy, footY, !!s.flip, bsx * (SK / S) * KX, bsy * (SK / S));
+      this.faceAt = { x: cx + (a.face[0] - a.w / 2) * SK * KX * (s.flip ? -1 : 1), y: gy - (footY - a.face[1]) * SK };
       // clicks land on the cat itself, not its whole canvas
       const fl = s.flip ? -1 : 1;
       const bxa = (a.box.x0 - a.w / 2) * fl, bxb = (a.box.x1 - a.w / 2) * fl;
-      const w = (a.box.x1 - a.box.x0) * S * s.sx + 6 * S;
-      const h = (footY - a.box.y0) * S * s.sy + 3 * S;
+      const w = (a.box.x1 - a.box.x0) * SK * KX * s.sx + 6 * S;
+      const h = (footY - a.box.y0) * SK * s.sy + 3 * S;
       if (onWall) {
         // climbing the bezel: the body lies along the wall, back to the screen
         const into = s.rot < 0 ? -1 : 1;
         this.catBox = { x: into < 0 ? cx - h : cx, y: gy - w / 2, w: h, h: w };
-      } else this.catBox = { x: cx + Math.min(bxa, bxb) * S * s.sx - 3 * S, y: gy - h, w, h };
+      } else this.catBox = { x: cx + Math.min(bxa, bxb) * SK * KX * s.sx - 3 * S, y: gy - h, w, h };
       if (boxId) {
         const box = this.toys.get(boxId);
         const front = img(toyPath('box_front'));
@@ -1829,9 +1836,9 @@ export class OverlayEngine {
         }
       }
       if (!onWall) this.drawProps(s, a, cx, gy, t);
-      if (this.edgeHold && this.drag) this.drawTag(`Let go: off to ${this.partnerName || 'them'}`, cx, gy - a.h * S - 14 * S, this.edgeHold);
-      else if (this.edgeNote && this.drag) this.drawTag(this.edgeNote, cx, gy - a.h * S - 14 * S, this.edgeNoteDir);
-      else if (this.anchorHint && this.drag?.kind === 'cat') this.drawTag('Let go: sit here', cx, gy - a.h * S - 14 * S, 0);
+      if (this.edgeHold && this.drag) this.drawTag(`Let go: off to ${this.partnerName || 'them'}`, cx, gy - a.h * SK - 14 * S, this.edgeHold);
+      else if (this.edgeNote && this.drag) this.drawTag(this.edgeNote, cx, gy - a.h * SK - 14 * S, this.edgeNoteDir);
+      else if (this.anchorHint && this.drag?.kind === 'cat') this.drawTag('Let go: sit here', cx, gy - a.h * SK - 14 * S, 0);
       // wet tint
       if (s.fx === 'drip') {
         ctx.fillStyle = 'rgba(111, 184, 232, 0.18)';
@@ -2375,9 +2382,9 @@ export class OverlayEngine {
     const plain = !pose.includes('_');
     // gaze
     if (plain && !onWall) {
-      const cs = canvasSize(this.growth, this.chonk);
-      const headX = this.view.x + flip * cs.w * 0.2 * this.S;
-      const headY = this.groundY - this.view.y - cs.h * 0.6 * this.S;
+      const cs = catFrame(this.growth, this.chonk, this.pet.breed);
+      const headX = this.view.x + flip * cs.w * 0.25 * this.S;
+      const headY = this.groundY - this.view.y - cs.h * 0.62 * this.S;
       let target: { x: number; y: number } | null = null;
       for (const toy of this.toys.values()) if (toy.kind === 'butterfly' && Math.abs(toy.x - headX) < 520) target = { x: toy.x, y: this.toyY(toy) - 10 };
       const c0 = this.cursor;
@@ -2412,6 +2419,7 @@ export class OverlayEngine {
     if (s.mode === 'grab') look.eyes = 'angry';
     if (s.mode === 'belly' || s.mode === 'purr') look.eyes = 'happy';
     if (s.mode === 'beg') look.eyes = 'wide';
+    if (s.mode === 'groom') look.paw = 1;
     return look;
   }
 
@@ -2670,7 +2678,7 @@ export class OverlayEngine {
     ctx.translate(cx, gy - piv);
     ctx.rotate(dir * (0.18 + Math.sin(t * 7) * 0.08));
     ctx.translate(0, piv);
-    ctx.scale((dir < 0 ? -1 : 1) * S, S);
+    ctx.scale((dir < 0 ? -1 : 1) * S * (a.scale ?? 1) * (a.scaleX ?? 1), S * (a.scale ?? 1));
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.off, -Math.round(a.w / 2), -footY, this.off.width / SUPER, this.off.height / SUPER);

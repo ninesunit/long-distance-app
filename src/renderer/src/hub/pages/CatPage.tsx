@@ -159,7 +159,9 @@ export default function CatPage(_: { arg?: any; go: (p: HubPage, a?: any) => voi
           <div className="quick-care">
             {(['food', 'water', 'treat', 'wand', 'brush', 'sponge'] as ToolKind[]).map((k) => (
               <motion.button key={k} className="care-btn" onClick={() => pick(k)} whileHover={{ y: -3 }} whileTap={{ scale: 0.93 }} title="Appears in your cursor on the desktop. Right-click to put it away.">
-                <img className="px" src={icons[k]} />
+                <span className="care-ico">
+                  <img className="px" src={icons[k]} onLoad={(e) => (e.currentTarget.style.width = `${e.currentTarget.naturalWidth * 1.5}px`)} />
+                </span>
                 {picked === k ? 'In your hand' : TOOL_LABEL[k]}
               </motion.button>
             ))}

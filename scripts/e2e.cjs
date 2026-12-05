@@ -387,6 +387,26 @@ async function launch(profile) {
     ok('the hungry cat eats from the food bowl, the bowl goes down and fullness up', bowlAfter < 79 && fedFromBowl.f > 40, `bowl 80 -> ${bowlAfter.toFixed(0)}, fullness 35 -> ${fedFromBowl.f.toFixed(0)}`);
     const otherBowl = await (leader === ovA ? ovB : ovA).evaluate(() => window.__ldEngine.care.bowls.food);
     ok('both computers see the same bowl level', Math.abs(otherBowl - bowlAfter) < 2, `${bowlAfter.toFixed(0)} / ${otherBowl.toFixed(0)}`);
+    // each bowl moves on its own, a right-click puts one away, picking up the food brings it back
+    const bowlMoves = await leader.evaluate(() => {
+      const e = window.__ldEngine, c = e.care, h = c['h'];
+      const f0 = c.bowlPos('food'), w0 = c.bowlPos('water');
+      const y = h.groundY - 5 * h.S;
+      c.pointerDown(f0, y, 0);
+      c.pointerMove(f0 + 40, y);
+      c.pointerMove(f0 + 160, y);
+      c.pointerUp();
+      const f1 = c.bowlPos('food'), w1 = c.bowlPos('water');
+      c.pointerDown(f1, y, 2);
+      const away = { shown: c.bowlShown('food'), hit: c.overBowl(f1, y), catSees: e.sim['env'].bowls().food.level };
+      c.setTool('food');
+      const back = c.bowlShown('food');
+      c.setTool(null);
+      return { f0, f1, w0, w1, away, back, spills: 'spills' in c };
+    });
+    ok('the food bowl moves by itself (the water bowl stays put)', Math.abs(bowlMoves.f1 - bowlMoves.f0 - 160) < 4 && Math.abs(bowlMoves.w1 - bowlMoves.w0) < 1, JSON.stringify(bowlMoves));
+    ok('right-click puts a bowl away, the cat ignores it, picking up the food brings it back', bowlMoves.away.shown === false && bowlMoves.away.hit === null && bowlMoves.back === true && bowlMoves.away.catSees === 0, JSON.stringify(bowlMoves.away));
+    ok('nothing spills onto the desktop any more', bowlMoves.spills === false);
 
     // a care tool picked in the hub ends up in the hand on the desktop, and again puts it away
     await leaderHub.evaluate(() => window.ld.bus({ t: 'tool', kind: 'brush' }));

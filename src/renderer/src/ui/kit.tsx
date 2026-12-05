@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { iconPath, drawCat, preloadAll } from '../lib/sprites';
+import { iconPath, drawCat, preloadAll, catFrame } from '../lib/sprites';
 import { canvasSize } from '../lib/catdraw';
 import { play } from '../lib/sfx';
 
@@ -206,12 +206,13 @@ export function CatPreview({
       // never bigger than the box: leave room above the ears for a hat
       const ch = chonkRef.current;
       // size by the grown-up cat, so a kitten looks small in the same box
-      const ref0 = canvasSize(1, ch);
+      const ref0 = catFrame(1, ch);
       void a;
       const fit = Math.min(scale, (c.clientHeight - 10) / (ref0.h + 18), c.clientWidth / (ref0.w * 1.1));
       const s = Math.max(0.5, fit) * dpr;
       ctx.translate(W / 2, H - 6 * dpr - bounce * dpr);
-      ctx.scale(s, s * breathe);
+      const k = a.scale ?? 1;
+      ctx.scale(s * k * (a.scaleX ?? 1), s * k * breathe);
       ctx.drawImage(off, -Math.round(a.w / 2), -(a.foot + 1));
     };
     raf = requestAnimationFrame(loop);

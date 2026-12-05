@@ -187,13 +187,6 @@ interface Bit {
   r?: number;
 }
 
-interface Spill {
-  kind: 'kibble' | 'puddle';
-  x: number;
-  at: number;
-  n: number;
-}
-
 interface Bubble {
   rx: number; // 0..1 across the cat box
   ry: number;
@@ -214,7 +207,6 @@ export class Care {
   private tilt = 0;
   private lastMove = 0;
   private bits: Bit[] = [];
-  spills: Spill[] = [];
   private pendingSave: Partial<BowlsRec> | null = null;
   private saveAt = 0;
   private poured = { food: 0, water: 0 };
@@ -236,13 +228,44 @@ export class Care {
   private still = 0;
   private treats: number[] = [];
   private bowlDrag: { which: 'food' | 'water'; dx: number } | null = null;
-  private bowlX: number;
+  /** Where each bowl sits (fraction of the screen width), and whether it is out at all. */
+  private bowlX: Record<'food' | 'water', number> = { food: 0.075, water: 0.11 };
+  private shown: Record<'food' | 'water', boolean> = { food: true, water: true };
+  /** A bowl being put away / brought out: shrinks or pops in. */
+  private bowlAnim: Record<'food' | 'water', number> = { food: 1, water: 1 };
   private hint = '';
   private hintUntil = 0;
 
   constructor(private h: CareHost) {
-    const saved = Number(localStorage.getItem('ld-bowls-x'));
-    this.bowlX = Number.isFinite(saved) && saved > 0 && saved < 1 ? saved : 0.075;
+    try {
+      const pos = JSON.parse(localStorage.getItem('ld-bowls-pos') || 'null');
+      const ok = (v: unknown) => typeof v === 'number' && v > 0 && v < 1;
+      if (pos && ok(pos.food) && ok(pos.water)) this.bowlX = { food: pos.food, water: pos.water };
+      else {
+        // from before the bowls moved on their own: side by side where the pair was
+        const old = Number(localStorage.getItem('ld-bowls-x'));
+        if (ok(old)) this.bowlX = { food: old, water: Math.min(0.94, old + (32 * h.S) / Math.max(1, h.W)) };
+      }
+      const sh = JSON.parse(localStorage.getItem('ld-bowls-shown') || 'null');
+      if (sh) this.shown = { food: sh.food !== false, water: sh.water !== false };
+    } catch {
+      /* defaults */
+    }
+    this.bowlAnim = { food: this.shown.food ? 1 : 0, water: this.shown.water ? 1 : 0 };
+  }
+
+  /** Is this bowl out on the desktop? (The cat only goes to bowls that are.) */
+  bowlShown(which: 'food' | 'water'): boolean {
+    return this.shown[which];
+  }
+
+  /** Put a bowl away, or bring it back out. */
+  showBowl(which: 'food' | 'water', on: boolean) {
+    if (this.shown[which] === on) return;
+    this.shown[which] = on;
+    localStorage.setItem('ld-bowls-shown', JSON.stringify(this.shown));
+    this.h.sound('pop');
+    if (!on) this.say(`${which === 'food' ? 'Food' : 'Water'} bowl put away. Pick up the ${which === 'food' ? 'food' : 'water'} to bring it back`, 3200);
   }
 
   // ---- bowls ----------------------------------------------------------------
@@ -257,8 +280,7 @@ export class Care {
   /** Where the bowls sit on this screen (centre x, px). */
   bowlPos(which: 'food' | 'water'): number {
     const S = this.h.S;
-    const x = Math.max(30 * S, Math.min(this.h.W - 70 * S, this.bowlX * this.h.W));
-    return which === 'food' ? x : x + 32 * S;
+    return Math.max(16 * S, Math.min(this.h.W - 16 * S, this.bowlX[which] * this.h.W));
   }
 
   private bowlBox(which: 'food' | 'water') {
@@ -300,6 +322,8 @@ export class Care {
     if (k) {
       this.fx = this.tx;
       this.fy = this.ty + 60 * this.h.S;
+      // picking up the food or the water brings its bowl back out
+      if ((k === 'food' || k === 'water') && !this.shown[k]) this.showBowl(k, true);
       this.say(k === 'food' || k === 'water' ? 'Hold over a bowl to pour' : k === 'sponge' ? 'Rub the cat to lather it up' : k === 'brush' ? 'Stroke along its back' : k === 'wand' ? 'Wiggle it about' : 'Hold it near its face', 3500);
       this.h.sound('pop');
     }
@@ -318,6 +342,7 @@ export class Care {
   /** Is (x, y) on a bowl (so the overlay takes the click)? */
   overBowl(x: number, y: number): 'food' | 'water' | null {
     for (const w of ['food', 'water'] as const) {
+      if (!this.shown[w]) continue;
       const b = this.bowlBox(w);
       if (x > b.x && x < b.x + b.w && y > b.y - 4 * this.h.S && y < b.y + b.h) return w;
     }
@@ -331,7 +356,7 @@ export class Care {
     const now = performance.now();
     if (Math.hypot(dx, dy) > 1) this.lastMove = now;
     if (this.bowlDrag) {
-      this.bowlX = Math.max(0.02, Math.min(0.94, (x - this.bowlDrag.dx) / this.h.W));
+      this.bowlX[this.bowlDrag.which] = Math.max(0.01, Math.min(0.99, (x - this.bowlDrag.dx) / this.h.W));
       return;
     }
     if (!this.tool) return;
@@ -380,8 +405,13 @@ export class Care {
     }
     // press and hold on a bowl: pour straight away, drag sideways to move them
     const w = this.overBowl(x, y);
+    if (w && button === 2) {
+      // right-click a bowl: put it away
+      this.showBowl(w, false);
+      return true;
+    }
     if (w && button === 0) {
-      this.bowlDrag = { which: w, dx: x - this.bowlX * this.h.W - (w === 'water' ? 32 * this.h.S : 0) };
+      this.bowlDrag = { which: w, dx: x - this.bowlPos(w) };
       this.bowlPress = { x, t: performance.now(), which: w };
       return true;
     }
@@ -394,9 +424,10 @@ export class Care {
       const p = this.bowlPress;
       this.bowlDrag = null;
       this.bowlPress = null;
-      localStorage.setItem('ld-bowls-x', String(this.bowlX));
+      localStorage.setItem('ld-bowls-pos', JSON.stringify(this.bowlX));
       // a click (not a drag): pick up what fills that bowl
       if (p && Math.abs(this.tx - p.x) < 6 && performance.now() - p.t < 400) this.setTool(p.which);
+      else this.say('Right-click a bowl to put it away', 2500);
       return;
     }
     this.down = false;
@@ -478,14 +509,11 @@ export class Care {
       if (b.kind === 'kibble' || b.kind === 'drop') {
         const which = b.kind === 'kibble' ? 'food' : 'water';
         const box = this.bowlBox(which);
-        const into = b.x > box.x + 2 * S && b.x < box.x + box.w - 2 * S && b.y > box.y + 2 * S;
+        const into = this.shown[which] && b.x > box.x + 2 * S && b.x < box.x + box.w - 2 * S && b.y > box.y + 2 * S;
         if (into && b.vy > 0) {
           b.life = 0;
           const per = which === 'food' ? FOOD_PER_BIT : WATER_PER_BIT;
-          if (this.bowls[which] >= 100) {
-            // overflowing: it spills over the side
-            this.spill(which === 'food' ? 'kibble' : 'puddle', b.x + (Math.random() < 0.5 ? -1 : 1) * 16 * S);
-          } else {
+          if (this.bowls[which] < 100) {
             this.bowls = { ...this.bowls, [which]: Math.min(100, this.bowls[which] + per) };
             this.poured[which] += per;
             this.save({ [which]: this.bowls[which], by: this.h.me });
@@ -495,15 +523,14 @@ export class Care {
             }
             if (which === 'water' && Math.random() < 0.08) this.bits.push({ kind: 'spray', x: b.x, y: box.y + 2 * S, vx: (Math.random() - 0.5) * 60 * S, vy: -60 * S, life: 0.4, col: '#d8f1fb' });
           }
-        } else if (b.y >= ground - 1 * S) {
+        } else if (b.y > box.y + 2 * S) {
+          // missed the bowl: it is simply gone, nothing lands on the desktop
           b.life = 0;
-          this.spill(b.kind === 'kibble' ? 'kibble' : 'puddle', b.x);
         }
       }
     }
     this.bits = this.bits.filter((b) => b.life > 0 && b.y < ground + 20 * S);
-    // spills dry up / get forgotten
-    this.spills = this.spills.filter((s) => Date.now() - s.at < (s.kind === 'puddle' ? 25_000 : 60_000) && s.n > 0);
+    for (const w of ['food', 'water'] as const) this.bowlAnim[w] += ((this.shown[w] ? 1 : 0) - this.bowlAnim[w]) * Math.min(1, dt * 12);
 
     // sponge
     if (this.soaping > 0) this.soaping -= dt;
@@ -595,22 +622,6 @@ export class Care {
     this.fvy -= 260 * this.h.S;
   }
 
-  /** It found spilled kibble or a puddle near x: eat / pat it. */
-  spillNear(x: number, r: number): Spill | null {
-    return this.spills.find((s) => Math.abs(s.x - x) < r) ?? null;
-  }
-
-  eatSpill(s: Spill) {
-    s.n = 0;
-  }
-
-  private spill(kind: 'kibble' | 'puddle', x: number) {
-    const S = this.h.S;
-    const near = this.spills.find((s) => s.kind === kind && Math.abs(s.x - x) < 14 * S);
-    if (near) near.n = Math.min(kind === 'kibble' ? 12 : 30, near.n + 1);
-    else this.spills.push({ kind, x, at: Date.now(), n: 1 });
-  }
-
   private mouth(): { x: number; y: number } {
     const S = this.h.S;
     if (this.tool === 'food') return { x: this.tx + 7 * S * Math.sin(this.tilt * 1.6), y: this.ty - 9 * S * Math.cos(this.tilt * 1.6) + 4 * S };
@@ -626,12 +637,16 @@ export class Care {
   drawBowls(ctx: CanvasRenderingContext2D, t: number) {
     const S = this.h.S;
     for (const which of ['food', 'water'] as const) {
+      const k = this.bowlAnim[which];
+      if (k < 0.04) continue;
       const cx = this.bowlPos(which);
       const gy = this.h.groundY;
       const lvl = this.bowls[which] / 100;
+      // popping in / shrinking away when put out or away
+      const z = Math.round(S * k * 4) / 4 || S;
       const px = (x: number, y: number, w: number, h: number, c: string) => {
         ctx.fillStyle = c;
-        ctx.fillRect(Math.round(cx + x * S), Math.round(gy - y * S), Math.ceil(w * S), Math.ceil(h * S));
+        ctx.fillRect(Math.round(cx + x * z), Math.round(gy - y * z), Math.ceil(w * z), Math.ceil(h * z));
       };
       // bowl: an ink outline, coloured body, lighter rim
       const body = which === 'food' ? ['#e58fb0', '#c76a8f', '#f6c1d4'] : ['#8fc4e8', '#5f9ccc', '#cfe8f7'];
@@ -676,24 +691,6 @@ export class Care {
         ctx.globalAlpha = 0.5 + 0.3 * Math.sin(t * 3);
         px(-1, 18, 2, 4, '#2a1438');
         px(-1, 12, 2, 2, '#2a1438');
-        ctx.globalAlpha = 1;
-      }
-    }
-    // spills
-    for (const s of this.spills) {
-      if (s.kind === 'kibble') {
-        for (let i = 0; i < Math.min(8, s.n); i++) {
-          ctx.fillStyle = KIBBLE[i % 4];
-          ctx.fillRect(Math.round(s.x + ((i * 37) % 13 - 6) * S), Math.round(this.h.groundY - 2 * S - (i % 2) * S), Math.ceil(2 * S), Math.ceil(2 * S));
-        }
-      } else {
-        const a = 1 - (Date.now() - s.at) / 25_000;
-        ctx.globalAlpha = Math.max(0, a) * 0.8;
-        ctx.fillStyle = '#8fd0f0';
-        const w = (6 + Math.min(10, s.n)) * S;
-        ctx.fillRect(Math.round(s.x - w), Math.round(this.h.groundY - 1.5 * S), Math.round(w * 2), Math.ceil(1.5 * S));
-        ctx.fillStyle = '#d8f1fb';
-        ctx.fillRect(Math.round(s.x - w * 0.4), Math.round(this.h.groundY - 1.5 * S), Math.round(w * 0.4), Math.ceil(0.8 * S));
         ctx.globalAlpha = 1;
       }
     }
@@ -777,11 +774,13 @@ export class Care {
       }
       ctx.restore();
     }
+    const U = Math.max(1, S / 2);
+    let below = this.ty + 26;
     if (this.hint && now < this.hintUntil) {
       ctx.save();
-      ctx.font = `600 ${Math.round(11 * Math.max(1, S / 2))}px Nunito, system-ui, sans-serif`;
+      ctx.font = `600 ${Math.round(11 * U)}px Nunito, system-ui, sans-serif`;
       const tw = ctx.measureText(this.hint).width;
-      const x = Math.min(this.h.W - tw - 20, Math.max(8, this.tx + 18)), y = this.ty + 26;
+      const x = Math.min(this.h.W - tw - 20, Math.max(8, this.tx + 18)), y = below;
       ctx.globalAlpha = Math.min(1, (this.hintUntil - now) / 400);
       ctx.fillStyle = 'rgba(42,20,56,0.86)';
       ctx.beginPath();
@@ -789,6 +788,36 @@ export class Care {
       ctx.fill();
       ctx.fillStyle = '#fff7ec';
       ctx.fillText(this.hint, x, y + 1);
+      ctx.restore();
+      below += 26 * U;
+    }
+    // always there while you hold something: how to let go of it
+    if (this.tool) {
+      ctx.save();
+      const label = 'Right-click to put down';
+      ctx.font = `700 ${Math.round(10 * U)}px Nunito, system-ui, sans-serif`;
+      const tw = ctx.measureText(label).width;
+      const icon = 9 * U;
+      const x = Math.min(this.h.W - tw - icon - 24, Math.max(8, this.tx + 18)), y = below;
+      ctx.globalAlpha = this.down ? 0.35 : 0.8;
+      ctx.fillStyle = 'rgba(42,20,56,0.82)';
+      ctx.beginPath();
+      ctx.roundRect(x - 6, y - 12, tw + icon + 18, 19 * U, 7);
+      ctx.fill();
+      // a little mouse with its right button lit
+      const p = Math.max(1, Math.round(U));
+      const mx = Math.round(x), my = Math.round(y - 9 * U);
+      ctx.fillStyle = '#fff7ec';
+      ctx.fillRect(mx, my + 2 * p, 7 * p, 9 * p);
+      ctx.fillRect(mx + p, my + p, 5 * p, p);
+      ctx.fillRect(mx + p, my + 11 * p, 5 * p, p);
+      ctx.fillStyle = '#2a1438';
+      ctx.fillRect(mx + 3 * p, my + 2 * p, p, 4 * p);
+      ctx.fillRect(mx + p, my + 5 * p, 5 * p, p);
+      ctx.fillStyle = '#ff9fc0';
+      ctx.fillRect(mx + 4 * p, my + 2 * p, 2 * p, 3 * p);
+      ctx.fillStyle = '#fff7ec';
+      ctx.fillText(label, x + icon + 4, y + 1);
       ctx.restore();
     }
   }

@@ -366,7 +366,10 @@ export function CatMenu(props: { x: number; y: number; catName: string; partnerN
             whileTap={{ scale: 0.9 }}
             onClick={() => props.onAction(it.id)}
           >
-            <img className="px" src={it.src} />
+            {/* every icon at the same pixel size, so the small sprites are not blown up */}
+            <span className="ov-catmenu-ico">
+              <img className="px" src={it.src} onLoad={(e) => (e.currentTarget.style.width = `${Math.min(40, e.currentTarget.naturalWidth * 1.5)}px`)} />
+            </span>
             <span>{it.label}</span>
           </motion.button>
         ))}
