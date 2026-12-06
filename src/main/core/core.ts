@@ -1,4 +1,4 @@
-﻿// Core: owns the local data, the connection to the partner, and pairing.
+// Core: owns the local data, the connection to the partner, and pairing.
 // Windows talk to it through IPC (see ../ipc.ts).
 
 import { EventEmitter } from 'events';
