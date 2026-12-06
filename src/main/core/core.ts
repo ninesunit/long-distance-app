@@ -1,4 +1,4 @@
-// Core: owns the local data, the connection to the partner, and pairing.
+﻿// Core: owns the local data, the connection to the partner, and pairing.
 // Windows talk to it through IPC (see ../ipc.ts).
 
 import { EventEmitter } from 'events';
@@ -13,7 +13,7 @@ import { decodeInvite, encodeInvite, keyKind, mintJoinKey, newCoupleSecret } fro
 import type { SettingsStore } from '../settings';
 import type { Identity, NetStatus, PetData, Person } from '../../shared/types';
 
-export const APP_VERSION = '1.10.0';
+export const APP_VERSION = '1.10.1';
 
 export class Core extends EventEmitter {
   readonly store: DocStore;
@@ -279,7 +279,7 @@ export class Core extends EventEmitter {
   async acceptInvite(code: string): Promise<{ ok: boolean; error?: string }> {
     try {
       const inv = decodeInvite(code);
-      if (inv.d === this.deviceId) return { ok: false, error: 'That invite was made on this computer. Open it on your partner’s computer.' };
+      if (inv.d === this.deviceId) return { ok: false, error: 'That invite was made on this computer. Open it on your partnerâ€™s computer.' };
       const s = this.settings.data;
       s.couple = {
         id: inv.c,

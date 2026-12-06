@@ -496,7 +496,7 @@ export class OverlayEngine {
 
   glassPress(): boolean {
     if (this.glass || !this.hasCat || !this.catVisible || this.sim.gone || this.drag || this.care.tool || this.scareT >= 0 || this.quiet()) return false;
-    if (this.view.y > 4) return false; // only from the ground (the taskbar), it walks up to the glass from there
+    if (this.sim.perch || this.view.y > 16) return false; // only from the ground (the taskbar), it walks up to the glass from there
     if (!this.sim.holdStill(OverlayEngine.GLASS_END + 0.6)) return false;
     this.glass = { t0: performance.now(), cx0: this.view.x, gy0: this.groundY - this.view.y, booped: false, face: null, nose: { x: 0, y: 0 }, pp: 2, paws: [], tapped: 0, meowed: false };
     this.remember('first:glass', 'Pressed its nose right up against the inside of the screen', 'cat');

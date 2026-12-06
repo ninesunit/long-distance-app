@@ -425,6 +425,7 @@ async function launch(profile) {
       e.sim['base'] = 0;
       e.sim['anchored'] = null;
       e.needs = { ...e.needs, thirst: 15, fullness: 95, energy: 100, cared: Date.now() };
+      e['cursor'] = null; // a fast pointer left over from earlier checks would set off the hunter
       e.sim['set']('sit', 60);
       e.sim['urgeT'] = 0.1;
       let went = false;
@@ -439,6 +440,37 @@ async function launch(profile) {
     });
     ok('a thirsty cat gets up for the water bowl by itself', urge.went, JSON.stringify(urge));
     ok('it follows the bowl when the bowl is moved on the way', urge.toX != null && Math.abs(urge.toX - urge.bowl) < urge.catW * 1.2, JSON.stringify(urge));
+    // in a call (Discord holding the mic all day) it still eats and drinks
+    const quietMeal = await leader.evaluate(async () => {
+      const e = window.__ldEngine, c = e.care;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      e.__realSetSense({ full: false, fullHere: false, kind: 'call', mic: true, cpu: 0, t: Date.now() });
+      const quiet = e.quiet();
+      c.setBowls({ ...c.bowls, water: 80, food: 80 });
+      e.sim['anchored'] = null;
+      // deciding afresh while hushed
+      e.needs = { ...e.needs, thirst: 40, fullness: 95, energy: 100, cared: Date.now() };
+      e.sim['plan'] = null;
+      e.sim['set']('idle', 0.1);
+      e.sim['decide']();
+      const decided = e.sim['plan']?.then?.toyId ?? null;
+      // already curled up by the edge when it gets thirsty
+      e.sim['plan'] = null;
+      e.sim['set']('loaf', 60);
+      e.needs = { ...e.needs, thirst: 20, fullness: 95 };
+      e.sim['urgeT'] = 0.1;
+      let urged = null;
+      for (let i = 0; i < 40 && !urged; i++) {
+        await wait(100);
+        urged = e.sim['plan']?.then?.toyId ?? null;
+      }
+      e.__realSetSense({ full: false, fullHere: false, kind: 'other', mic: false, cpu: 0, t: Date.now() });
+      e.needs = { ...e.needs, thirst: 95, fullness: 95 };
+      e.sim['plan'] = null;
+      e.sim['set']('sit', 2);
+      return { quiet, decided, urged };
+    });
+    ok('in a call it still goes to drink (deciding, and when already curled up)', quietMeal.quiet === 'call' && quietMeal.decided === 'bowl:water' && quietMeal.urged === 'bowl:water', JSON.stringify(quietMeal));
     // rest the cursor still by its face: it slow-blinks back
     const blink = await leader.evaluate(async () => {
       const e = window.__ldEngine;
@@ -470,6 +502,7 @@ async function launch(profile) {
       await calm();
       const small = e.catBox.h;
       out.glassStart = e.glassPress();
+      if (!out.glassStart) out.glassWhy = { mode: e.sim.mode, vy: e.view.y, perch: e.sim['perch'], quiet: e.quiet(), glass: !!e['glass'], tool: e.care.tool, scare: e['scareT'], vis: e.catVisible, has: e.hasCat };
       await wait(1600);
       const face = e['glass']?.face;
       out.glassBig = !!face && face.h > small * 4;

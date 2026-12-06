@@ -569,6 +569,7 @@ export class PetSim {
   goBowl(which: 'food' | 'water') {
     const b = this.env.bowls?.()?.[which];
     if (!b) return;
+    this.anchored = null;
     if (this.perch) return this.goDown();
     const side = b.x > this.x ? -1 : 1;
     this.toyId = 'bowl:' + which;
@@ -594,10 +595,12 @@ export class PetSim {
    */
   private checkUrges() {
     if (this.gone || this.plan?.then?.mode === 'eat' || this.plan?.then?.mode === 'drink') return;
-    const lazy = ['idle', 'sit', 'groom', 'think', 'dance', 'belly', 'greet'].includes(this.mode) || (this.mode === 'walk' && !this.plan?.then);
-    const asleep = ['sleep', 'nap', 'loaf'].includes(this.mode);
+    const lazy = ['idle', 'sit', 'groom', 'think', 'dance', 'belly', 'greet', 'loaf'].includes(this.mode) || (this.mode === 'walk' && !this.plan?.then);
+    const asleep = ['sleep', 'nap'].includes(this.mode);
     if (!lazy && !asleep) return;
-    if (this.anchored || this.env.laser() || this.env.focus?.() || this.hushed || this.still) return;
+    // (quiet mode does not stop it: eating and drinking make no noise then)
+    if (this.env.laser() || this.env.focus?.() || this.still) return;
+    if (this.anchored && this.env.needs().thirst >= 25 && this.env.needs().fullness >= 25) return;
     const n = this.env.needs();
     const bw = this.env.bowls?.();
     if (!bw) return;
@@ -1162,6 +1165,22 @@ export class PetSim {
       return;
     }
 
+    // Eating and drinking are quiet, so they come before "quiet please": a cat
+    // never goes thirsty just because you are in a call or a game.
+    if (n.thirst < 45) {
+      const m = find(['milk']);
+      if (m) return goTo(m, 'drink', 3.2);
+    }
+    if (n.fullness < 50) {
+      const f = find(['sushi', 'fish', 'cupcake']);
+      if (f) return goTo(f, 'eat', 3.4);
+    }
+    const bw = this.env.bowls?.();
+    if (bw && (!this.anchored || n.fullness < 30 || n.thirst < 30)) {
+      if (n.thirst < 55 && bw.water.level > 3 && bw.water.out !== false) return this.goBowl('water');
+      if (n.fullness < 55 && bw.food.level > 3 && bw.food.out !== false) return this.goBowl('food');
+    }
+
     // Quiet please: a fullscreen game or film, or a call. Curl up by the edge and keep still.
     const q = this.env.quiet?.() ?? null;
     if (q) {
@@ -1204,19 +1223,8 @@ export class PetSim {
       this.env.setSleeping(true);
       return;
     }
-    if (n.thirst < 45) {
-      const m = find(['milk']);
-      if (m) return goTo(m, 'drink', 3.2);
-    }
-    if (n.fullness < 50) {
-      const f = find(['sushi', 'fish', 'cupcake']);
-      if (f) return goTo(f, 'eat', 3.4);
-    }
-    // the bowls: it helps itself when it is peckish
-    const bw = this.env.bowls?.();
+    // the bowls (full ones were handled above)
     if (bw && !this.anchored) {
-      if (n.thirst < 55 && bw.water.level > 3 && bw.water.out !== false) return this.goBowl('water');
-      if (n.fullness < 55 && bw.food.level > 3 && bw.food.out !== false) return this.goBowl('food');
       // an empty bowl and a rumbling tummy: sit by it and stare at you
       if (Date.now() - this.lastBeg > 75_000 && !onLedge) {
         const empty = n.fullness < 32 && bw.food.level <= 3 && bw.food.out !== false ? 'food' : n.thirst < 32 && bw.water.level <= 3 && bw.water.out !== false ? 'water' : null;
@@ -1775,7 +1783,8 @@ export class PetSim {
 
     // A fast-moving cursor nearby can set off the hunter.
     const cur = this.env.cursor();
-    if (cur && !laser && !this.still && ['idle', 'sit', 'walk'].includes(this.mode) && this.env.needs().energy > 35) {
+    const toMeal = this.plan?.then?.mode === 'eat' || this.plan?.then?.mode === 'drink';
+    if (cur && !laser && !this.still && !toMeal && ['idle', 'sit', 'walk'].includes(this.mode) && this.env.needs().energy > 35) {
       const d = Math.abs(cur.x - this.x);
       const dh = cur.h - this.abs;
       if (cur.speed > 900 && d < 260 * (S / 2) && dh > -20 && dh < 160 * (S / 2) && Math.random() < dt * 1.6) {
